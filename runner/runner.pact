@@ -7,10 +7,17 @@
 //   starting  → make its workspace (if it has repos), check its directory, start it
 //               (remain-on-exit on, so its end is kept), `running`
 //   running   → its pane exited: `ended` with the status, and the session closed; gone: `ended`
+//               else, what it's doing, when that changes: `activity`
 //   stopping  → kill its session, `ended`
 //   ended, asked to clean → remove its workspace, unless that would lose work (uncommitted
 //               changes, or commits on no other branch and no remote) and it wasn't forced
 // so a runner started again picks up where the last one was.
+//
+// What an agent is doing, it says itself, by setting an option on its tmux session:
+//
+//   tmux set-option -t "$TMUX_PANE" @ntwk-activity "<working|idle|waiting> <a few words>"
+//
+// Any program may. Claude Code does with hooks the runner starts it with (activity.rs).
 
 record spawn-spec {
     program: string,

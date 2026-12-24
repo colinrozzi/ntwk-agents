@@ -4,8 +4,10 @@
 
 extern crate alloc;
 
+mod activity;
+
 use alloc::boxed::Box;
-use alloc::collections::BTreeSet;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
@@ -32,6 +34,8 @@ struct State {
     workspaces: String,
     /// (agent, what) published, until the core shows it: not published again meanwhile
     done: BTreeSet<(String, String)>,
+    /// agent -> the activity and note last published, which the core may not show yet
+    told: BTreeMap<String, (String, String)>,
 }
 
 static STATE: StateCell<State> = StateCell::new();
@@ -160,10 +164,11 @@ fn tmux(args: &[&str]) -> Result<(i32, String), String> {
     run("tmux", all)
 }
 
+/// A session's pane, and what its agent says it's doing (activity and note), if it says
 enum Pane {
-    Alive,
+    Alive(Option<(String, String)>),
     /// exited, with its status
-    Dead(String),
+    Dead(String, Option<(String, String)>),
     Gone,
 }
 
@@ -178,12 +183,20 @@ fn pane(session: &str) -> Pane {
     if !matches!(tmux(&["has-session", "-t", &format!("={}", session)]), Ok((0, _))) {
         return Pane::Gone;
     }
-    match tmux(&["display-message", "-p", "-t", &pane_of(session), "#{pane_dead} #{pane_dead_status}"]) {
-        Ok((0, out)) => match out.trim().split_once(' ') {
-            Some(("1", status)) => Pane::Dead(status.to_string()),
-            _ if out.trim() == "1" => Pane::Dead(String::new()),
-            _ => Pane::Alive,
-        },
+    // -u: else, without a UTF-8 locale, tmux answers _ for anything not ASCII (and for newlines).
+    // The activity is last, as it may be more than a line
+    let ask = format!("#{{pane_dead}} #{{pane_dead_status}}\n%s #{{session_created}} #{{{}}}\n#{{{}}}", activity::HOOKED, activity::OPTION);
+    match tmux(&["-u", "display-message", "-p", "-t", &pane_of(session), &ask]) {
+        Ok((0, out)) => {
+            let mut parts = out.splitn(3, '\n');
+            let (pane, times, said) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+            let doing = activity::read(said).or_else(|| activity::unheard(times));
+            match pane.trim().split_once(' ') {
+                Some(("1", status)) => Pane::Dead(status.to_string(), doing),
+                _ if pane.trim() == "1" => Pane::Dead(String::new(), doing),
+                _ => Pane::Alive(doing),
+            }
+        }
         _ => Pane::Gone,
     }
 }
@@ -211,7 +224,7 @@ fn command(a: &Value) -> Vec<String> {
     match text(field(a, "run")).as_str() {
         "claude-code" => {
             // named as the agent, so other sessions can message it by that name
-            let mut c = vec!["claude".to_string(), "--session-id".to_string(), uuid(&text(field(a, "id"))), "--name".to_string(), text(field(a, "name"))];
+            let mut c = vec!["claude".to_string(), "--session-id".to_string(), uuid(&text(field(a, "id"))), "--name".to_string(), text(field(a, "name")), "--settings".to_string(), activity::claude_settings()];
             if !prompt.trim().is_empty() {
                 c.push(prompt);
             }
@@ -252,6 +265,27 @@ fn tell_as(id: &str, once: &str, what: &str, detail: &str, ws: Option<&Workspace
             STATE.with_mut(|st| st.done.insert(k));
         }
         Err(e) => log(format!("agent-runner: {} {}: {}", &id[..8], what, e)),
+    }
+}
+
+/// Publish what an agent is doing, if that's news. One at a time: the next waits until the core
+/// shows the last, so each follows the one before. Answers whether there's nothing on its way
+fn tell_activity(a: &Value, id: &str, doing: Option<(String, String)>) -> bool {
+    let shown = (text(field(a, "activity")), text(field(a, "note")));
+    if STATE.with(|st| st.told.get(id).map_or(false, |t| *t != shown)) {
+        return false;
+    }
+    let Some(doing) = doing.filter(|d| *d != shown) else { return true };
+    match call("activity", vec![s(id), s(&doing.0), s(&doing.1)]) {
+        Ok(_) => {
+            log(format!("agent-runner: {} {}: {}", &id[..8], doing.0, doing.1));
+            STATE.with_mut(|st| st.told.insert(id.to_string(), doing));
+            false
+        }
+        Err(e) => {
+            log(format!("agent-runner: {} {}: {}", &id[..8], doing.0, e));
+            true
+        }
     }
 }
 
@@ -404,6 +438,9 @@ fn start(a: &Value, id: &str, session: &str) {
     // agent in place of the placeholder. So even an agent that exits at once leaves its status
     let mut args: Vec<&str> = vec!["new-session", "-d", "-s", session, "-c", &dir, "cat"];
     args.extend([";", "set-option", "-t", &target, "remain-on-exit", "on"]);
+    if text(field(a, "run")) == "claude-code" {
+        args.extend([";", "set-option", "-t", &target, activity::HOOKED, "yes"]);
+    }
     args.extend([";", "respawn-pane", "-k", "-t", &target, "-c", &dir]);
     args.extend(cmd.iter().map(|c| c.as_str()));
     match tmux(&args) {
@@ -425,13 +462,17 @@ fn reconcile() -> Result<(), String> {
         match text(field(a, "status")).as_str() {
             "starting" => match pane(&session) {
                 // a runner before this one started it
-                Pane::Alive | Pane::Dead(_) => tell_with(&id, "running", &session, workspace(a, &session).as_ref()),
+                Pane::Alive(_) | Pane::Dead(..) => tell_with(&id, "running", &session, workspace(a, &session).as_ref()),
                 Pane::Gone if !STATE.with(|st| st.done.contains(&(id.clone(), "running".to_string()))) => start(a, &id, &session),
                 Pane::Gone => {}
             },
             "running" => match pane(&session) {
-                Pane::Alive => {}
-                Pane::Dead(status) => {
+                Pane::Alive(doing) => {
+                    tell_activity(a, &id, doing);
+                }
+                // the last it said first (its result, perhaps), and its end once that's shown
+                Pane::Dead(_, ref doing) if !tell_activity(a, &id, doing.clone()) => {}
+                Pane::Dead(status, _) => {
                     tell(&id, "ended", &format!("exited {}", status));
                     let _ = tmux(&["kill-session", "-t", &format!("={}", session)]);
                 }
@@ -446,7 +487,10 @@ fn reconcile() -> Result<(), String> {
             }
             "ended" if text(field(a, "clean")).starts_with("asked") => clean(a, &id, &session),
             // ended: the core shows it, so forget what was published
-            _ => STATE.with_mut(|st| st.done.retain(|(i, _)| *i != id)),
+            _ => STATE.with_mut(|st| {
+                st.done.retain(|(i, _)| *i != id);
+                st.told.remove(&id);
+            }),
         }
     }
     Ok(())
@@ -461,7 +505,7 @@ fn init(_config: Value) -> Value {
 
 #[export(name = "ntwk:agents/runner.setup")]
 fn setup(core: String, name: String, socket: String, workspaces: String) -> Value {
-    STATE.set(State { core, key: String::new(), socket, workspaces, done: BTreeSet::new() });
+    STATE.set(State { core, key: String::new(), socket, workspaces, done: BTreeSet::new(), told: BTreeMap::new() });
     let r = call("announce", vec![s(&name)]).and_then(|k| match k {
         Value::String(k) => Ok(k),
         other => Err(format!("announce: {:?}", other)),
