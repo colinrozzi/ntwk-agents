@@ -28,6 +28,24 @@ In the terminal:
 /clean flake force                                 ... even with work in it
 ```
 
+### What an agent is doing
+
+`/ls`, and a line whenever it changes, say what a running agent is doing, if it says:
+
+- `working`
+- `idle`: it finished its turn, with the start of its last message
+- `waiting for you`: on a permission, a question, a plan to approve, or trusting its folder
+
+Claude Code says so through hooks the runner starts it with (`--settings`, beside your own hooks).
+A command can too, by setting an option on its tmux session:
+
+```sh
+tmux set-option -t "$TMUX_PANE" @ntwk-activity "waiting may I deploy?"   # or working, or idle
+```
+
+The runner looks each tick, so it can miss something shorter than that, and an agent started by a
+runner from before this says nothing.
+
 ### Workspaces
 
 `/work` gives an agent a workspace of its own, so agents don't step on each other or on your
@@ -83,6 +101,7 @@ interface (for now, Claude Code's UI in a tmux session).
 |---|---|---|
 | `agent` (the genesis) | you | name, runner (a key), what it runs (`claude-code` or `command`), directory or repos and base, prompt |
 | `running` | the runner | its tmux session: how to attach; with repos, its workspace and branch |
+| `activity` | the runner, when it changes | what it's doing: `working`, `idle` or `waiting`, and a short note (its result, or what it's waiting for) |
 | `stop` | whoever started it | stop it |
 | `ended` | the runner | why: `exited <status>`, `stopped`, `no such directory: ...`, `couldn't make its workspace: ...` |
 | `clean` | whoever started it, once it's ended | remove its workspace (`force yes` or `no`) |
@@ -103,7 +122,7 @@ runs, so how agents run can change under them:
 - **How it runs** is a driver in the runner: `host` now (a local process in tmux, no sandbox),
   a container (podman, OCI images) next, a microVM later, and in time a wasm actor in Theater.
 - **How you talk to it** is separate: the attach method in `running` (tmux now). Input and
-  output may come back later, perhaps as a chat machine per agent, without changing the four
+  output may come back later, perhaps as a chat machine per agent, without changing the
   events above.
 
 ## The spike (spike/)
@@ -122,7 +141,14 @@ Build: `cd spike/actor && cargo build --release --target wasm32-unknown-unknown`
 ## Found along the way
 
 - A new working directory stops Claude Code at "Trust this folder?": start agents in folders
-  you've trusted, or attach and answer it.
+  you've trusted, or attach and answer it. It runs no hooks until then, so the runner takes 15
+  seconds of silence from the start to mean it's waiting (so would hooks turned off, with
+  `disableAllHooks`).
+- Claude Code has no hook for a permission being given: it's `waiting` until the tools it was
+  about are done. It says it's waiting about six seconds after it asks. A subagent at work
+  while another waits on you makes it `working` again.
+- tmux prints `_` for anything not ASCII, newlines too, without a UTF-8 locale: ask with `-u`.
+  And it reads a `;` at the end of an argument as the end of its command.
 - tmux, given a missing directory, starts in your home directory: the runner checks first.
 - tmux runs a command given as separate words without a shell, so a prompt can't run commands.
 - An agent that exits at once would take its status with it: the runner starts the session on a
