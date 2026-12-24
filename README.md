@@ -108,8 +108,9 @@ and the runner keeps it instead, saying why, if that would lose work: uncommitte
 commits that no other branch and no remote has. `/clean ... force` removes it anyway.
 
 Each worktree builds into its own `target/`, so an agent's first build is a full one. Claude Code
-asks whether you trust each new workspace: a worktree is a repository of its own, so trusting
-`~/work` doesn't cover it (`/ls` shows the agent waiting for you until you answer). A repo the agent
+asks whether you trust a workspace's repository the first time, and then remembers it for the
+repository: every later worktree of it starts without asking (it's `hasTrustDialogAccepted` on the
+main checkout's path in `~/.claude.json`). Until it's answered, `/ls` shows the agent waiting for you. A repo the agent
 only builds against needs its files beside the worktree: a worktree of it, or a link to your
 checkout (remove links before `/clean`, which only removes the workspace folder once it's empty).
 Workspaces
