@@ -3,7 +3,7 @@
 # agent core; the runner; the root; then the ntwk-agents binary that embeds them and a node.
 #
 # Needs nix, with ntwk (../ntwk, built: ../ntwk/build.sh, for its packages and packr) and Theater
-# (../theater, its branch runtime-built-ins until it's merged) beside this repo. Output:
+# (../theater) beside this repo. Output:
 # build/agent-core.wasm, target/release/ntwk-agents
 set -eu
 cd "$(dirname "$0")"

@@ -9,7 +9,6 @@ Status: a first version. Agents run as local processes in tmux, on runners of yo
 
 ```sh
 ./build.sh                          # needs nix; ../ntwk (built) and ../theater beside this repo
-                                    # (Theater's branch runtime-built-ins until it's merged)
 target/release/ntwk-agents runner   # on a machine to run agents: leave it running
 target/release/ntwk-agents          # anywhere of yours: start, list, stop agents
 ```
