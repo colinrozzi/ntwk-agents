@@ -188,7 +188,8 @@ fn command(a: &Value) -> Vec<String> {
     let prompt = text(field(a, "prompt"));
     match text(field(a, "run")).as_str() {
         "claude-code" => {
-            let mut c = vec!["claude".to_string(), "--session-id".to_string(), uuid(&text(field(a, "id")))];
+            // named as the agent, so other sessions can message it by that name
+            let mut c = vec!["claude".to_string(), "--session-id".to_string(), uuid(&text(field(a, "id"))), "--name".to_string(), text(field(a, "name"))];
             if !prompt.trim().is_empty() {
                 c.push(prompt);
             }
