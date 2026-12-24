@@ -6,7 +6,9 @@
 
 pub mod runtime;
 
-use std::path::PathBuf;
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use ntwk_host::theater::actor::ActorHandle;
 use ntwk_host::theater::id::TheaterId;
@@ -18,7 +20,7 @@ pub fn default_peers_dir() -> PathBuf {
 }
 
 /// An agent, as every node of mine sees it
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Agent {
     pub id: String,
     pub name: String,
@@ -44,9 +46,11 @@ pub struct Agent {
     pub branch: String,
     /// its workspace's removal: "", asked, asked force, done, or kept: <why>
     pub clean: String,
+    /// how many times its workspace's removal has been asked for
+    pub cleans: u32,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Runner {
     pub key: String,
     pub name: String,
@@ -68,7 +72,8 @@ pub struct Options {
     pub home: PathBuf,
     /// your keys ([`ntwk_host::default_keys`])
     pub keys: PathBuf,
-    /// where the core syncs
+    /// where the core syncs. On port 0 (any free one) no other core can be told where it is, so it
+    /// isn't listed: it connects to the ones that are ([`UNLISTED`])
     pub sync: String,
     /// to run agents too
     pub runner: Option<RunnerOptions>,
@@ -83,6 +88,55 @@ impl Options {
     }
 }
 
+/// Where a core syncs that others needn't find: any free port, unlisted. For an app that's gone
+/// again soon, as every core keeps trying the addresses it has found
+pub const UNLISTED: &str = "127.0.0.1:0";
+
+/// How often an unlisted core looks for others
+const LOOK: Duration = Duration::from_secs(1);
+
+/// How long nothing new must arrive for [`App::caught_up`], and the longest it waits for that
+const QUIET: Duration = Duration::from_millis(500);
+const PATIENCE: Duration = Duration::from_secs(5);
+
+/// How many homes [`App::run_spare`] tries
+const SPARES: u32 = 1000;
+
+/// A home is one app's at a time: its node reads its store once, at start, and then only adds to
+/// it. None: another app has it. The lock goes with the file, however the process ends
+fn lock(home: &Path) -> Result<Option<File>, String> {
+    std::fs::create_dir_all(home).map_err(|e| format!("{}: {e}", home.display()))?;
+    let path = home.join("lock");
+    let file = File::options().create(true).truncate(false).write(true).open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// The addresses listed in a peers folder
+fn listed(dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    entries.filter_map(|e| std::fs::read_to_string(e.ok()?.path()).ok()).map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).collect()
+}
+
+/// Tell the root of every core listed in `dir`: it connects to the ones new to it
+async fn meet(root: &ActorHandle, dir: &Path) {
+    for address in listed(dir) {
+        let _ = runtime::call(root, "ntwk:agents/peers.add-peer", vec![s(&address)]).await;
+    }
+}
+
+/// A task that ends with its owner
+struct Task(tokio::task::JoinHandle<()>);
+
+impl Drop for Task {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// The app, running. Dropping it takes it out of the peers folder
 pub struct App {
     runtime: runtime::Runtime,
@@ -90,25 +144,69 @@ pub struct App {
     key: String,
     sync: String,
     _discovery: ntwk_syncer::Discovery,
+    _looking: Option<Task>,
+    _lock: File,
 }
 
 impl App {
     pub async fn run(opts: Options) -> Result<App, String> {
+        match lock(&opts.home)? {
+            Some(l) => App::run_locked(opts, l, true).await,
+            None => Err(format!("{} is in use by another ntwk-agents", opts.home.display())),
+        }
+    }
+
+    /// Run in the first home no other app is using: `opts.home` itself if `first`, then the
+    /// folders `1`, `2`, ... in `spares`. So any number run at once, each with a node store of its
+    /// own, which it keeps for whoever is next. With `logs`, what its actors log goes to stdout
+    pub async fn run_spare(mut opts: Options, first: bool, spares: &Path, logs: bool) -> Result<App, String> {
+        if first {
+            if let Some(l) = lock(&opts.home)? {
+                return App::run_locked(opts, l, logs).await;
+            }
+        }
+        for n in 1..=SPARES {
+            let home = spares.join(n.to_string());
+            if let Some(l) = lock(&home)? {
+                opts.home = home;
+                return App::run_locked(opts, l, logs).await;
+            }
+        }
+        Err(format!("every home in {} is in use", spares.display()))
+    }
+
+    async fn run_locked(opts: Options, lock: File, logs: bool) -> Result<App, String> {
         let home = std::fs::canonicalize({
             std::fs::create_dir_all(&opts.home).map_err(|e| format!("{}: {e}", opts.home.display()))?;
             &opts.home
         })
         .map_err(|e| e.to_string())?;
         let listen = vec![opts.sync.clone()];
-        let runtime = runtime::start(&home, &opts.keys, listen.clone())?;
+        let runtime = runtime::start(&home, &opts.keys, listen.clone(), logs)?;
         let root = runtime.spawn_root(&home, listen, opts.runner.is_some()).await?;
         let (name, socket, workspaces) = match &opts.runner {
             Some(r) => (r.name.clone(), r.socket.clone().unwrap_or_default(), r.workspaces.as_ref().map(|w| w.to_string_lossy().into_owned()).unwrap_or_default()),
             None => (String::new(), String::new(), String::new()),
         };
         runtime::call(&root, "ntwk:agents/app.setup", vec![s(&home.to_string_lossy()), s(&opts.sync), s(&name), s(&socket), s(&workspaces)]).await?;
-        let discovery = ntwk_syncer::discover(root.clone(), "ntwk:agents/peers", opts.sync.clone(), opts.peers_dir.clone())?;
-        let mut app = App { runtime, root, key: String::new(), sync: opts.sync, _discovery: discovery };
+        let unlisted = opts.sync.ends_with(":0");
+        let list_in = if unlisted { None } else { opts.peers_dir.clone() };
+        let discovery = ntwk_syncer::discover(root.clone(), "ntwk:agents/peers", opts.sync.clone(), list_in)?;
+        let looking = match opts.peers_dir.filter(|_| unlisted) {
+            Some(dir) => {
+                // once now, so whoever is up is connected to by the time this answers
+                meet(&root, &dir).await;
+                let root = root.clone();
+                Some(Task(tokio::spawn(async move {
+                    loop {
+                        tokio::time::sleep(LOOK).await;
+                        meet(&root, &dir).await;
+                    }
+                })))
+            }
+            None => None,
+        };
+        let mut app = App { runtime, root, key: String::new(), sync: opts.sync, _discovery: discovery, _looking: looking, _lock: lock };
         app.key = text(app.call("me", vec![]).await?);
         Ok(app)
     }
@@ -155,6 +253,7 @@ impl App {
                 workspace: string(field(a, "workspace")),
                 branch: string(field(a, "branch")),
                 clean: string(field(a, "clean")),
+                cleans: if let Some(Value::U32(n)) = field(a, "cleans") { *n } else { 0 },
             })
             .collect())
     }
@@ -192,6 +291,38 @@ impl App {
 
     pub async fn add_peer(&self, address: &str) -> Result<(), String> {
         runtime::call(&self.root, "ntwk:agents/peers.add-peer", vec![s(address)]).await.map(|_| ())
+    }
+
+    /// Whether this app has caught up with the others it's connected to (none, if it's connected to
+    /// none): each has shown its key, every machine synced with it has arrived, and then nothing
+    /// more has for a while ([`QUIET`]). The protocol doesn't say when a machine is in step, so
+    /// quiet is the best sign there is. Gives up waiting after [`PATIENCE`]
+    pub async fn caught_up(&self) -> Result<Option<bool>, String> {
+        let start = tokio::time::Instant::now();
+        let (mut last, mut since) = (None, start);
+        loop {
+            // lines: `runner ...`, `agent ...`, and `peer <to|from> <who> syncing <n> machines`
+            let status = self.status().await?;
+            let peers: Vec<Vec<&str>> = status.lines().filter(|l| l.starts_with("peer ")).map(|l| l.split(' ').collect()).collect();
+            if peers.is_empty() {
+                return Ok(None);
+            }
+            let met: Vec<_> = peers.iter().filter(|p| p.get(2) != Some(&"connecting")).collect();
+            let here = status.lines().filter(|l| l.starts_with("runner ") || l.starts_with("agent ")).count();
+            let whole = met.len() == peers.len() && met.iter().all(|p| p.get(4).and_then(|n| n.parse::<usize>().ok()).is_some_and(|n| n <= here));
+            let any = !met.is_empty();
+            let now = Some((status.clone(), self.agents().await?));
+            if now != last {
+                (last, since) = (now, tokio::time::Instant::now());
+            }
+            if whole && since.elapsed() >= QUIET {
+                return Ok(Some(true));
+            }
+            if start.elapsed() >= PATIENCE {
+                return Ok(any.then_some(false));
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 
     pub async fn status(&self) -> Result<String, String> {
