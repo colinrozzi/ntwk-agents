@@ -1753,6 +1753,7 @@ dependencies = [
  "ntwk-host",
  "ntwk-syncer",
  "serde",
+ "serde_json",
  "tempfile",
  "theater-handler-filesystem",
  "theater-handler-keys",

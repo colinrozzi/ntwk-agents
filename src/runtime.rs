@@ -68,21 +68,22 @@ pub struct Runtime {
     pub router: MessageRouter,
 }
 
-/// Start a runtime: its handlers, and the packages its actors may spawn by name
+/// Start a runtime: its handlers, and the packages its actors may spawn by name. With `logs`, what
+/// its actors log goes to stdout
 ///
 /// - self, rpc, message-server (`router`), random, lifecycle (watching children)
 /// - filesystem, rooted at `home`; keys, from the folder `keys`
 /// - tcp: listening on `listen` only, connecting anywhere
 /// - process: tmux, test, git and rmdir only
 /// - runtime: spawning children, of the built-in packages ntwk-node, agent-core and agent-runner
-pub fn start(home: &Path, keys: &Path, listen: Vec<String>) -> Result<Runtime, String> {
+pub fn start(home: &Path, keys: &Path, listen: Vec<String>, logs: bool) -> Result<Runtime, String> {
     for p in [home.to_path_buf(), home.join("node"), keys.to_path_buf()] {
         std::fs::create_dir_all(&p).map_err(|e| format!("{}: {e}", p.display()))?;
     }
     let (tx, rx) = mpsc::unbounded_channel();
     let router = MessageRouter::new();
     let mut registry = HandlerRegistry::new();
-    registry.register(SelfHandler::new(SelfHostConfig {}, tx.clone(), None));
+    registry.register(SelfHandler::new(SelfHostConfig {}, tx.clone(), None).with_show_logs(logs));
     registry.register(RpcHandler::new(tx.clone()));
     registry.register(MessageServerHandler::new(None, router.clone()));
     registry.register(RandomHandler::new(RandomHandlerConfig::default()));

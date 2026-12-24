@@ -12,6 +12,7 @@ Status: a first version. Agents run as local processes in tmux, on runners of yo
 target/release/ntwk-agents runner   # on a machine to run agents: leave it running
                                     #   (--workspaces <dir>: where agents' workspaces go)
 target/release/ntwk-agents          # anywhere of yours: start, list, stop agents
+target/release/ntwk-agents ls       # or one command at a time, for scripts and other agents
 ```
 
 In the terminal:
@@ -27,6 +28,38 @@ In the terminal:
 /clean flake                                       remove a stopped agent's workspace
 /clean flake force                                 ... even with work in it
 ```
+
+### One command at a time
+
+The same commands, each a process that exits once a runner has acted on it:
+
+```sh
+ntwk-agents runners [--json]
+ntwk-agents ls [--json]                             # every field of each agent
+ntwk-agents start fixer ~/work/thing fix the failing test
+ntwk-agents run --runner mini tests ~/work/thing cargo test
+ntwk-agents work flake ~/work/theater@main fix the flake
+ntwk-agents stop fixer
+ntwk-agents clean flake [force]
+```
+
+- `start`, `run` and `work` wait until the agent is running, and print its `tmux attach` line; or
+  until it has ended, and say why. `stop` waits until it has ended, `clean` until its workspace is
+  removed.
+- `--timeout <seconds>` (60) bounds the whole command. Exit status: 0 done; 1 it failed (the agent
+  ended with anything but `exited 0`, a workspace was kept, no such agent); 2 wrong arguments; 124
+  timed out. The answer is on stdout, everything else on stderr.
+- Options go before a prompt or command, which is taken as it is (`--` ends them).
+- An agent goes by its name, its session (`fixer-1a2b3c`), or the start of its id. If more than one
+  that could be stopped (or cleaned) has the name, nothing is done.
+- With no runner or terminal up on this machine, nothing is asked for, so nothing is left to happen
+  later. If one is up but the runner doesn't act in time, a start still stands: the message says how
+  to call it off.
+
+A node store is one process's at a time, so each home is locked while it's in use (a second runner
+on one is refused). Each command, and a second terminal, takes the first free home in
+`~/.local/share/ntwk-agents/spare/`, and leaves it for the next, which then only has to catch up.
+Commands aren't listed in `$NTWK_PEERS/agents`: they connect to the others.
 
 ### Workspaces
 
@@ -69,8 +102,10 @@ rules/   agent-rules, a package: the events, who may write each, the sync policy
 core/    the agent core's entry: composed with agent-rules, ntwk-sync and ntwk-client
 runner/  the runner: reconciles the agents that name it with its tmux sessions, each tick
 app/     the root actor: the tree above, and restarts
-src/     the host: runtime.rs (the runtime and the root), lib.rs (App), main.rs (runner, terminal)
-tests/   a front end and a runner, with real tmux on a socket of the test's own
+src/     the host: runtime.rs (the runtime and the root), lib.rs (App), main.rs (runner, terminal),
+         oneshot.rs (one command at a time)
+tests/   agents.rs: a front end and a runner, with real tmux on a socket of the test's own;
+         commands.rs: the one-shot commands, as processes, against such a runner
 spike/   the first spike: Claude Code driven through Theater's process handler
 ```
 
