@@ -249,6 +249,9 @@ struct State {
     /// my runner key, once announced as a runner
     runner: String,
     machines: BTreeMap<String, Machine>,
+    /// the events of machines whose genesis hasn't come yet, by machine: a node that syncs from
+    /// nothing may store a machine's events before its genesis, and lists them in that order
+    early: BTreeMap<String, Vec<String>>,
 }
 
 static STATE: StateCell<State> = StateCell::new();
@@ -430,7 +433,7 @@ fn setup(node: String, watcher: String) -> Value {
     string((|| {
         node_use(node)?;
         let me = node_key(KEY.to_string())?;
-        STATE.set(State { me: me.clone(), runner: String::new(), machines: BTreeMap::new() });
+        STATE.set(State { me: me.clone(), runner: String::new(), machines: BTreeMap::new(), early: BTreeMap::new() });
         // every event from the first: the machines, and the ones still to come
         let every = Value::Option { inner_type: ValueType::List(Box::new(ValueType::String)), value: None };
         let since = Value::Option { inner_type: ValueType::U64, value: Some(Box::new(Value::U64(0))) };
@@ -596,8 +599,8 @@ fn noted(msg: Vec<u8>) -> Value {
         return empty();
     }
     let Value::Option { value: Some(n), .. } = notification(msg) else { return empty() };
-    // the events of machines held, the geneses (which may start one), and the events of those in
-    // the same notification (a replay from the first event brings a machine whole)
+    // the events of machines held, the geneses (which may start one), and the events of those:
+    // in the same notification, or come before it (kept aside until it does)
     let stored = items(field(&n, "stored").unwrap_or(&Value::Bool(false)));
     let geneses: BTreeSet<String> = stored
         .iter()
@@ -606,14 +609,23 @@ fn noted(msg: Vec<u8>) -> Value {
             (id == sm).then_some(id)
         })
         .collect();
-    let wanted: Vec<String> = STATE.with(|st| {
-        stored
-            .iter()
-            .filter_map(|e| {
-                let (id, sm) = (text(field(e, "id")), text(field(e, "sm")));
-                (geneses.contains(&sm) || st.machines.contains_key(&sm)).then_some(id)
-            })
-            .collect()
+    let wanted: Vec<String> = STATE.with_mut(|st| {
+        let mut wanted = Vec::new();
+        for e in stored {
+            let (id, sm) = (text(field(e, "id")), text(field(e, "sm")));
+            if geneses.contains(&sm) || st.machines.contains_key(&sm) {
+                wanted.push(id);
+            } else if !sm.is_empty() {
+                let early = st.early.entry(sm).or_default();
+                if !early.contains(&id) {
+                    early.push(id);
+                }
+            }
+        }
+        for g in &geneses {
+            wanted.extend(st.early.remove(g).unwrap_or_default());
+        }
+        wanted
     });
     if wanted.is_empty() {
         return empty();
@@ -623,8 +635,11 @@ fn noted(msg: Vec<u8>) -> Value {
         Err(_) => return empty(),
     };
     let (mut events, mut policy) = (Vec::new(), false);
+    // geneses first, so a machine is there for its events whatever order they came in
+    let mut got: Vec<&Value> = items(&got).iter().collect();
+    got.sort_by_key(|e| !matches!(field(e, "genesis"), Some(Value::Bool(true))));
     STATE.with_mut(|st| {
-        for e in items(&got) {
+        for e in got {
             let sm = text(field(e, "sm"));
             let genesis = matches!(field(e, "genesis"), Some(Value::Bool(true)));
             let ev = agent_event(e);

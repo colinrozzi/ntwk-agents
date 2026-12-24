@@ -277,3 +277,37 @@ async fn until_clean(app: &App, id: &str) -> Agent {
     }
     panic!("{id}: never cleaned; last {last:?}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_store_with_events_before_their_genesis_still_shows_every_agent_whole() {
+    // a node that syncs from nothing stores events as they come, so a machine's later events may
+    // be stored (and listed again on start) before its genesis
+    let keys = tempfile::tempdir().unwrap();
+    let p = pair(keys.path(), "order").await;
+    let dir = tempfile::tempdir().unwrap();
+    let id = p.front.start("early", &p.key, "command", &dir.path().to_string_lossy(), "sleep 300").await.unwrap();
+    until(&p.front, &id, "running").await;
+    p.front.stop(&id).await.unwrap();
+    until(&p.front, &id, "ended").await;
+
+    // the front end's events, logged with every genesis last
+    let from = p._homes.0.path().join("node");
+    let copy = tempfile::tempdir().unwrap();
+    let to = copy.path().join("node");
+    std::fs::create_dir_all(to.join("events")).unwrap();
+    for f in std::fs::read_dir(from.join("events")).unwrap() {
+        let f = f.unwrap();
+        std::fs::copy(f.path(), to.join("events").join(f.file_name())).unwrap();
+    }
+    let log = std::fs::read_to_string(from.join("log")).unwrap();
+    let (geneses, rest): (Vec<&str>, Vec<&str>) = log.lines().partition(|l| l.split(' ').nth(1) == Some("-"));
+    assert!(!geneses.is_empty() && !rest.is_empty());
+    let reordered: String = rest.iter().chain(&geneses).map(|l| format!("{l}\n")).collect();
+    std::fs::write(to.join("log"), reordered).unwrap();
+
+    // on its own, with no one to sync with, it shows the agent ended
+    let alone = App::run(opts(copy.path(), keys.path(), None)).await.unwrap();
+    let a = until(&alone, &id, "ended").await;
+    assert_eq!(a.why, "stopped");
+    assert_eq!(a.session, until(&p.front, &id, "ended").await.session, "its running event too");
+}
