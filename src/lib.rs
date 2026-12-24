@@ -36,6 +36,11 @@ pub struct Agent {
     pub session: String,
     /// why it ended
     pub why: String,
+    /// what it was doing when last heard from: working, idle (it finished its turn), waiting (on
+    /// you), or empty (it doesn't say)
+    pub activity: String,
+    /// a few words with that: its last result, or what it's waiting for
+    pub note: String,
     /// with a workspace of its own: its repos, and the ref its worktrees start from
     pub repos: Vec<String>,
     pub base: String,
@@ -150,6 +155,8 @@ impl App {
                 status: string(field(a, "status")),
                 session: string(field(a, "session")),
                 why: string(field(a, "why")),
+                activity: string(field(a, "activity")),
+                note: string(field(a, "note")),
                 repos: string(field(a, "repos")).split_whitespace().map(String::from).collect(),
                 base: string(field(a, "base")),
                 workspace: string(field(a, "workspace")),

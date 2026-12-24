@@ -26,6 +26,11 @@ record agent {
     session: string,
     // why it ended
     why: string,
+    // what it was doing when last heard from: working, idle (it finished its turn), waiting (on
+    // you), or "" (it doesn't say)
+    activity: string,
+    // a few words with that: its last result, or what it's waiting for
+    note: string,
     // with a workspace: its repos (full paths, space between), and where its worktrees start
     repos: string,
     base: string,
@@ -106,6 +111,7 @@ imports {
         clean: func(agent: string, force: bool) -> result<string, string>,
         announce: func(name: string) -> result<string, string>,
         running: func(agent: string, session: string, workspace: string, branch: string) -> result<string, string>,
+        activity: func(agent: string, activity: string, note: string) -> result<string, string>,
         ended: func(agent: string, why: string) -> result<string, string>,
         cleaned: func(agent: string, why: string) -> result<string, string>,
         noted: func(message: list<u8>) -> noted,
@@ -133,6 +139,7 @@ exports {
     // for a runner (whose app holds the key ntwk-runner)
     ntwk:agents/core.announce: func(name: string) -> result<string, string>,
     ntwk:agents/core.running: func(agent: string, session: string, workspace: string, branch: string) -> result<string, string>,
+    ntwk:agents/core.activity: func(agent: string, activity: string, note: string) -> result<string, string>,
     ntwk:agents/core.ended: func(agent: string, why: string) -> result<string, string>,
     ntwk:agents/core.cleaned: func(agent: string, why: string) -> result<string, string>,
 
