@@ -52,6 +52,8 @@ const KEY: &str = "ntwk-me";
 const RUNNER_KEY: &str = "ntwk-runner";
 /// The most parents an event names
 const MAX_PARENTS: usize = 16;
+/// What an agent can be doing
+const ACTIVITIES: [&str; 3] = ["working", "idle", "waiting"];
 
 // ── state ───────────────────────────────────────────────────────────────────
 
@@ -79,6 +81,8 @@ struct Agent {
     session: String,
     stop: bool,
     why: Option<String>,
+    activity: String,
+    note: String,
     repos: String,
     base: String,
     workspace: String,
@@ -218,6 +222,10 @@ impl Machine {
                 self.agent.session = f("session");
                 self.agent.workspace = f("workspace");
                 self.agent.branch = f("branch");
+            }
+            "activity" if self.kind == "agent" && e.author == self.agent.runner && self.agent.why.is_none() && ACTIVITIES.contains(&f("is").as_str()) => {
+                self.agent.activity = f("is");
+                self.agent.note = f("note");
             }
             "clean" if self.kind == "agent" && e.author == self.agent.author => {
                 self.agent.clean_asked += 1;
@@ -375,6 +383,8 @@ fn agent_value(m: &Machine) -> Value {
             ("status", s(a.status())),
             ("session", s(&a.session)),
             ("why", s(a.why.as_deref().unwrap_or(""))),
+            ("activity", s(&a.activity)),
+            ("note", s(&a.note)),
             ("repos", s(&a.repos)),
             ("base", s(&a.base)),
             ("workspace", s(&a.workspace)),
@@ -555,6 +565,18 @@ fn running(agent: String, session: String, workspace: String, branch: String) ->
         }
         let parents = heads(&agent, "running")?;
         publish(RUNNER_KEY, Some(&agent), parents, body)
+    })())
+}
+
+#[export(name = "ntwk:agents/rules.activity")]
+fn activity(agent: String, activity: String, note: String) -> Value {
+    string((|| {
+        if !ACTIVITIES.contains(&activity.as_str()) {
+            return Err("an agent is working, idle or waiting".to_string());
+        }
+        let note = if note.trim().is_empty() { String::new() } else { format!("note {}\n", one_line("a note", &note)?) };
+        let parents = heads(&agent, "activity")?;
+        publish(RUNNER_KEY, Some(&agent), parents, format!("kind activity\nis {}\n{}", activity, note))
     })())
 }
 

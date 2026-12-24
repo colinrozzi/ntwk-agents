@@ -17,6 +17,10 @@
 //                                               <ref>, on a branch of its own; else in <dir>
 //   kind running\nsession <session>\n[workspace <dir>\nbranch <branch>\n]
 //                                               by its runner: it's running; attach to <session>
+//   kind activity\nis <working|idle|waiting>\n[note <note>\n]
+//                                               by its runner, while it runs: what it's doing.
+//                                               idle: it finished its turn (<note>: its result,
+//                                               shortened); waiting: on you (<note>: for what)
 //   kind stop\n                                 by whoever started it: stop it
 //   kind ended\nwhy <why>\n                     by its runner: it ended, and why
 //   kind clean\nforce <yes|no>\n                by whoever started it: remove its workspace
@@ -47,6 +51,11 @@ record agent {
     session: string,
     // why it ended
     why: string,
+    // what it was doing when last heard from: working, idle (it finished its turn), waiting (on
+    // you), or "" (it doesn't say)
+    activity: string,
+    // a few words with that: its last result, or what it's waiting for
+    note: string,
     // with a workspace: its repos (full paths, space between), and where its worktrees start
     repos: string,
     base: string,
@@ -153,6 +162,7 @@ exports {
     // became of an agent
     ntwk:agents/rules.announce: func(name: string) -> result<string, string>,
     ntwk:agents/rules.running: func(agent: string, session: string, workspace: string, branch: string) -> result<string, string>,
+    ntwk:agents/rules.activity: func(agent: string, activity: string, note: string) -> result<string, string>,
     ntwk:agents/rules.ended: func(agent: string, why: string) -> result<string, string>,
     ntwk:agents/rules.cleaned: func(agent: string, why: string) -> result<string, string>,
     // a watch notification arrived

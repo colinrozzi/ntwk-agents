@@ -64,6 +64,8 @@ fn rules_stop(agent: String) -> Result<String, String>;
 fn rules_announce(name: String) -> Result<String, String>;
 #[import(module = "ntwk:agents/rules", name = "running")]
 fn rules_running(agent: String, session: String, workspace: String, branch: String) -> Result<String, String>;
+#[import(module = "ntwk:agents/rules", name = "activity")]
+fn rules_activity(agent: String, activity: String, note: String) -> Result<String, String>;
 #[import(module = "ntwk:agents/rules", name = "ended")]
 fn rules_ended(agent: String, why: String) -> Result<String, String>;
 #[import(module = "ntwk:agents/rules", name = "noted")]
@@ -254,6 +256,11 @@ fn announce(name: String) -> Value {
 #[export(name = "ntwk:agents/core.running")]
 fn running(agent: String, session: String, workspace: String, branch: String) -> Value {
     string(ready().and_then(|_| rules_running(agent, session, workspace, branch)))
+}
+
+#[export(name = "ntwk:agents/core.activity")]
+fn activity(agent: String, activity: String, note: String) -> Value {
+    string(ready().and_then(|_| rules_activity(agent, activity, note)))
 }
 
 #[export(name = "ntwk:agents/core.ended")]

@@ -32,4 +32,5 @@ serde_json = "1"
 ntwk-syncer = { path = "../ntwk/syncer" }
 
 [dev-dependencies]
+serde_json = "1"
 tempfile = "3"

@@ -164,7 +164,15 @@ fn attach(a: &Agent) -> String {
 
 fn describe(a: &Agent) -> String {
     let mut d = match a.status.as_str() {
-        "running" => format!("running: {}", attach(a)),
+        "running" => {
+            let doing = match a.activity.as_str() {
+                "" => "running",
+                "waiting" => "waiting for you",
+                doing => doing,
+            };
+            let note = if a.note.is_empty() { String::new() } else { format!("; {}", a.note) };
+            format!("{doing}: {}{note}", attach(a))
+        }
         "ended" => format!("ended: {}", a.why),
         s => s.to_string(),
     };
