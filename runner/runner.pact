@@ -1,0 +1,58 @@
+// The runner: runs the agents that name it, each in a tmux session, and says what became of
+// them. An actor beside its app's agent core (which it calls, and which writes for it with the
+// key ntwk-runner); its grant is tmux and test (to see that a directory is there), nothing else.
+//
+// Each tick it reconciles the agents that name it with its tmux sessions:
+//   starting  → check the directory, start it (remain-on-exit on, so its end is kept), `running`
+//   running   → its pane exited: `ended` with the status, and the session closed; gone: `ended`
+//   stopping  → kill its session, `ended`
+// so a runner started again picks up where the last one was.
+
+record spawn-spec {
+    program: string,
+    args: list<string>,
+    cwd: option<string>,
+    env: list<tuple<string, string>>,
+    clear-env: bool,
+    pty: option<tuple<u16, u16>>,
+    stdin: string,
+    stdout: string,
+    stderr: string,
+}
+
+record process-status {
+    running: bool,
+    exit-code: option<s32>,
+    signal: option<s32>,
+}
+
+record run-output {
+    status: process-status,
+    stdout: list<u8>,
+    stderr: list<u8>,
+    truncated: bool,
+}
+
+imports {
+    theater:simple/self {
+        log: func(msg: string),
+    }
+    theater:simple/rpc {
+        call: func(actor-id: string, function: string, params: value, options: value) -> value,
+    }
+    theater:simple/process {
+        run: func(spec: spawn-spec, input: list<u8>, timeout-ms: option<u64>) -> result<run-output, string>,
+    }
+}
+
+exports {
+    theater:simple/actor.init: func(config: value) -> result<_, string>,
+    // once: the core, what this runner is called, and the tmux socket ("" for tmux's own).
+    // Answers its runner key
+    ntwk:agents/runner.setup: func(core: string, name: string, socket: string) -> result<string, string>,
+    ntwk:agents/runner.tick: func() -> result<_, string>,
+
+    theater:simple/process-client.on-output: func(process-id: string, stream: string, data: list<u8>) -> result<_, string>,
+    theater:simple/process-client.on-exit: func(process-id: string, status: process-status) -> result<_, string>,
+    theater:simple/process-client.handle-process-transfer: func(process-id: string) -> result<_, string>,
+}

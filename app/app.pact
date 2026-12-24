@@ -1,0 +1,71 @@
+// ntwk-agents' root actor: the app itself. Its host grants it everything the app may reach, and
+// it spawns its children with a share of that (each from the manifest beside its actor):
+//
+//   agents-app
+//     ├── ntwk-node      (../ntwk/node/manifest.toml)
+//     ├── agent-core     (core/manifest.toml): given the node
+//     └── agent-runner   (runner/manifest.toml), on a runner: given the core
+//
+// It monitors each child. When one ends, it starts it again, and what depends on it after it: a
+// new node means a new core, and a new core a new runner. It passes its host's peer calls to
+// whichever core is running, and its ticks to the runner too.
+
+variant spawn-failure {
+    bad-manifest(string),
+    wasm-fetch(string),
+    handler-registry(string),
+    wasm-invalid(string),
+    interface-mismatch(string),
+    missing-interface(string),
+    missing-metadata(string),
+    init-failed(string),
+    child-panicked(string),
+    child-stopped(string),
+    timeout(string),
+    internal(string),
+}
+
+variant runtime-error {
+    permission-denied(string),
+    runtime-unavailable,
+    actor-not-found(string),
+    invalid-argument(string),
+    spawn-failed(spawn-failure),
+    internal(string),
+}
+
+imports {
+    theater:simple/self {
+        log: func(msg: string),
+        self: func() -> string,
+    }
+    theater:simple/rpc {
+        call: func(actor-id: string, function: string, params: value, options: value) -> value,
+    }
+    theater:simple/runtime {
+        spawn: func(manifest: string, init-state: option<value>, wasm-bytes: option<list<u8>>) -> result<string, runtime-error>,
+        stop-actor: func(id: string) -> result<_, runtime-error>,
+    }
+    theater:simple/lifecycle {
+        monitor: func(subject: string) -> result<_, string>,
+    }
+}
+
+exports {
+    theater:simple/actor.init: func(config: value) -> result<_, string>,
+
+    // once, from its host: the app's home (its node's store goes in <home>/node), where the core
+    // syncs, and, to be a runner, its name and tmux socket ("" for no runner; "" for tmux's own
+    // socket). Answers the core's id
+    ntwk:agents/app.setup: func(home: string, sync: string, runner: string, socket: string) -> result<string, string>,
+    // the core running now (a restart makes a new one)
+    ntwk:agents/app.core: func() -> result<string, string>,
+
+    // passed to the core (and tick to the runner)
+    ntwk:agents/peers.add-peer: func(address: string) -> result<_, string>,
+    ntwk:agents/peers.tick: func() -> result<_, string>,
+    ntwk:agents/peers.status: func() -> result<string, string>,
+
+    // a child ended
+    theater:simple/lifecycle-handlers.handle-actor-event: func(subject: string, event-type: string, data: list<u8>) -> result<_, string>,
+}

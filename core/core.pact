@@ -1,0 +1,141 @@
+// The agent core: one actor, this entry composed with agent-rules (the agents), ntwk-sync (the
+// protocol) and ntwk-client (the node). The entry owns the actor's surface: the interface front
+// ends and the runner call (ntwk:agents/core), the one its host calls (ntwk:agents/peers), and
+// Theater's callbacks for its sync connections and its node's watch.
+
+record channel-accept {
+    accepted: bool,
+    message: option<list<u8>>,
+}
+
+// agent-rules' (rules/rules.pact)
+record agent {
+    id: string,
+    name: string,
+    // who started it
+    author: string,
+    // the runner's key
+    runner: string,
+    // claude-code or command
+    run: string,
+    dir: string,
+    prompt: string,
+    // starting, running, stopping or ended
+    status: string,
+    // the tmux session, once running
+    session: string,
+    // why it ended
+    why: string,
+}
+
+record runner {
+    key: string,
+    name: string,
+}
+
+record stored-event {
+    id: string,
+    scopes: list<string>,
+}
+
+record noted {
+    // the new events, for ntwk-sync to push
+    events: list<stored-event>,
+    // the sync policy changed (a machine arrived): ntwk-sync should refresh
+    policy: bool,
+}
+
+// ntwk-sync's (../ntwk/sync/package/sync.pact)
+record send {
+    conn: string,
+    data: list<u8>,
+}
+
+record close {
+    conn: string,
+    why: string,
+}
+
+record out {
+    send: list<send>,
+    close: list<close>,
+}
+
+record peer {
+    conn: string,
+    // its key, once it proved it
+    key: option<string>,
+    initiator: bool,
+    // the scopes active on the connection
+    scopes: list<string>,
+}
+
+imports {
+    theater:simple/self {
+        log: func(msg: string),
+        self: func() -> string,
+    }
+    theater:simple/tcp {
+        connect: func(address: string) -> result<string, string>,
+        listen: func(address: string) -> result<string, string>,
+        activate: func(connection-id: string) -> result<_, string>,
+        set-active: func(connection-id: string, mode: string) -> result<_, string>,
+        send: func(connection-id: string, data: list<u8>) -> result<u64, string>,
+        close: func(connection-id: string) -> result<_, string>,
+    }
+    theater:simple/message-server-host {
+        register: func() -> result<_, string>,
+    }
+    ntwk:agents/rules {
+        setup: func(node: string, watcher: string) -> result<string, string>,
+        me: func() -> string,
+        agents: func() -> list<agent>,
+        runners: func() -> list<runner>,
+        start: func(name: string, runner: string, run: string, dir: string, prompt: string) -> result<string, string>,
+        stop: func(agent: string) -> result<string, string>,
+        announce: func(name: string) -> result<string, string>,
+        running: func(agent: string, session: string) -> result<string, string>,
+        ended: func(agent: string, why: string) -> result<string, string>,
+        noted: func(message: list<u8>) -> noted,
+    }
+    ntwk:sync/protocol {
+        open: func(conn: string, initiator: bool) -> out,
+        closed: func(conn: string) -> bool,
+        receive: func(conn: string, data: list<u8>) -> out,
+        stored: func(events: list<stored-event>) -> out,
+        refresh: func() -> out,
+        peers: func() -> list<peer>,
+    }
+}
+
+exports {
+    theater:simple/actor.init: func(config: value) -> result<_, string>,
+
+    // for front ends
+    ntwk:agents/core.me: func() -> result<string, string>,
+    ntwk:agents/core.agents: func() -> result<list<agent>, string>,
+    ntwk:agents/core.runners: func() -> result<list<runner>, string>,
+    ntwk:agents/core.start: func(name: string, runner: string, run: string, dir: string, prompt: string) -> result<string, string>,
+    ntwk:agents/core.stop: func(agent: string) -> result<string, string>,
+    // for a runner (whose app holds the key ntwk-runner)
+    ntwk:agents/core.announce: func(name: string) -> result<string, string>,
+    ntwk:agents/core.running: func(agent: string, session: string) -> result<string, string>,
+    ntwk:agents/core.ended: func(agent: string, why: string) -> result<string, string>,
+
+    // for its host: once, the node and where to listen for peers (answers my key); then peers
+    ntwk:agents/peers.setup: func(node: string, listen: string) -> result<string, string>,
+    ntwk:agents/peers.add-peer: func(address: string) -> result<_, string>,
+    ntwk:agents/peers.tick: func() -> result<_, string>,
+    ntwk:agents/peers.status: func() -> result<string, string>,
+
+    theater:simple/tcp-client.handle-connection: func(connection-id: string) -> result<_, string>,
+    theater:simple/tcp-client.handle-connection-transfer: func(connection-id: string) -> result<_, string>,
+    theater:simple/tcp-client.on-data: func(connection-id: string, data: list<u8>) -> result<_, string>,
+    theater:simple/tcp-client.on-close: func(connection-id: string, reason: string) -> result<_, string>,
+
+    theater:simple/message-server-client.handle-send: func(message: list<u8>) -> result<_, string>,
+    theater:simple/message-server-client.handle-request: func(request-id: string, message: list<u8>) -> result<option<list<u8>>, string>,
+    theater:simple/message-server-client.handle-channel-open: func(channel-id: string, message: list<u8>) -> result<channel-accept, string>,
+    theater:simple/message-server-client.handle-channel-message: func(channel-id: string, message: list<u8>) -> result<_, string>,
+    theater:simple/message-server-client.handle-channel-close: func(channel-id: string) -> result<_, string>,
+}

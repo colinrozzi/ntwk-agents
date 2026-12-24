@@ -1,0 +1,18 @@
+[package]
+name = "agents-app"
+version = "0.1.0"
+edition = "2021"
+description = "ntwk-agents' root actor: the node, the core and (on a runner) the runner"
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+packr-guest = "0.24"
+theater-guest = { path = "../../theater/crates/theater-guest" }
+
+[profile.release]
+opt-level = "s"
+lto = true

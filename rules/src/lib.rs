@@ -1,0 +1,671 @@
+//! The agents' rules, as a packr package: see rules.pact for the events and who may write each.
+//!
+//! It keeps every machine this node holds: runners, and agents with their events as a graph, the
+//! ones placed (all their parents here) by depth then id, and the ones waiting on a parent. It
+//! learns of events from the node's watch only (the agent core passes each notification to
+//! `noted`), so an event this node writes counts when the node has stored it, like any other.
+
+#![no_std]
+
+extern crate alloc;
+
+use alloc::boxed::Box;
+use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec;
+use alloc::vec::Vec;
+use packr_guest::{export, import, pack_types, Value, ValueType};
+use theater_guest::StateCell;
+
+packr_guest::setup_guest!();
+
+pack_types!(file = "rules.pact");
+
+#[import(module = "theater:simple/keys", name = "sign")]
+fn key_sign(name: String, data: Vec<u8>) -> Result<String, String>;
+#[import(module = "theater:simple/random", name = "random-u64")]
+fn random_u64() -> u64;
+
+#[import(module = "ntwk:client/node", name = "use")]
+fn node_use(node: String) -> Result<(), String>;
+#[import(module = "ntwk:client/node", name = "key")]
+fn node_key(name: String) -> Result<String, String>;
+#[import(module = "ntwk:client/node", name = "publish")]
+fn node_publish(key: String, sm: Value, parents: Vec<String>, body: Vec<u8>) -> Result<String, String>;
+#[import(module = "ntwk:client/node", name = "admit")]
+fn node_admit(file: Vec<u8>) -> Result<String, String>;
+#[import(module = "ntwk:client/node", name = "files")]
+fn node_files(ids: Vec<String>) -> Value;
+#[import(module = "ntwk:client/node", name = "events")]
+fn node_events(ids: Vec<String>) -> Value;
+#[import(module = "ntwk:client/node", name = "watch")]
+fn node_watch(watcher: String, sms: Value, since: Value) -> Result<String, String>;
+#[import(module = "ntwk:client/events", name = "read")]
+fn read_event(text: Vec<u8>) -> Value;
+#[import(module = "ntwk:client/events", name = "notification")]
+fn notification(message: Vec<u8>) -> Value;
+
+/// The key I write with, and my nodes prove themselves with
+const KEY: &str = "ntwk-me";
+/// A runner's own key: what it writes with
+const RUNNER_KEY: &str = "ntwk-runner";
+/// The most parents an event names
+const MAX_PARENTS: usize = 16;
+
+// ── state ───────────────────────────────────────────────────────────────────
+
+struct Ev {
+    id: String,
+    author: String,
+    kind: String,
+    /// the head's lines, `name value`
+    fields: BTreeMap<String, String>,
+    /// after the blank line
+    rest: String,
+    parents: Vec<String>,
+    /// once placed
+    depth: Option<u32>,
+}
+
+#[derive(Default)]
+struct Agent {
+    name: String,
+    author: String,
+    runner: String,
+    run: String,
+    dir: String,
+    prompt: String,
+    session: String,
+    stop: bool,
+    why: Option<String>,
+}
+
+impl Agent {
+    fn status(&self) -> &str {
+        if self.why.is_some() {
+            "ended"
+        } else if self.stop {
+            "stopping"
+        } else if !self.session.is_empty() {
+            "running"
+        } else {
+            "starting"
+        }
+    }
+}
+
+/// A state machine: a runner's or an agent's
+struct Machine {
+    id: String,
+    /// its genesis is here
+    here: bool,
+    /// runner or agent, once its genesis is here
+    kind: String,
+    /// a runner's
+    name: String,
+    runner_key: String,
+    /// an agent's
+    agent: Agent,
+    /// every event of it this node holds, placed or not: what syncs
+    ids: BTreeSet<String>,
+    events: BTreeMap<String, Ev>,
+    /// a parent not placed yet, and the events waiting on it
+    waiting: BTreeMap<String, Vec<String>>,
+    /// the placed events nothing placed follows
+    heads: BTreeSet<String>,
+}
+
+impl Machine {
+    fn new(id: &str) -> Self {
+        Machine {
+            id: id.to_string(),
+            here: false,
+            kind: String::new(),
+            name: String::new(),
+            runner_key: String::new(),
+            agent: Agent::default(),
+            ids: BTreeSet::new(),
+            events: BTreeMap::new(),
+            waiting: BTreeMap::new(),
+            heads: BTreeSet::new(),
+        }
+    }
+
+    fn placed(&self, id: &str) -> Option<u32> {
+        self.events.get(id).and_then(|e| e.depth)
+    }
+
+    /// Take an event in, and place it and whatever waited on it, if its parents are here.
+    /// Answers whether anything was placed
+    fn take(&mut self, ev: Ev) -> bool {
+        if self.events.contains_key(&ev.id) {
+            return false;
+        }
+        let id = ev.id.clone();
+        self.ids.insert(id.clone());
+        self.events.insert(id.clone(), ev);
+        // placed in the agreed order (depth, then id), so every node applies them alike
+        let mut ready: BTreeSet<(u32, String)> = BTreeSet::new();
+        let mut todo = vec![id];
+        while let Some(id) = todo.pop() {
+            if self.placed(&id).is_some() {
+                continue;
+            }
+            let parents = self.events[&id].parents.clone();
+            let missing: Vec<&String> = parents.iter().filter(|p| self.placed(p).is_none()).collect();
+            if !missing.is_empty() {
+                for p in missing {
+                    let w = self.waiting.entry(p.clone()).or_default();
+                    if !w.contains(&id) {
+                        w.push(id.clone());
+                    }
+                }
+                continue;
+            }
+            let depth = parents.iter().filter_map(|p| self.placed(p)).max().map_or(0, |d| d + 1);
+            self.events.get_mut(&id).unwrap().depth = Some(depth);
+            for p in &parents {
+                self.heads.remove(p);
+            }
+            self.heads.insert(id.clone());
+            ready.insert((depth, id.clone()));
+            if let Some(next) = self.waiting.remove(&id) {
+                todo.extend(next);
+            }
+        }
+        for (_, id) in &ready {
+            self.apply(id);
+        }
+        !ready.is_empty()
+    }
+
+    /// A placed event: what it does, if its author may
+    fn apply(&mut self, id: &str) {
+        let e = &self.events[id];
+        let genesis = e.parents.is_empty() && e.id == self.id;
+        let f = |k: &str| e.fields.get(k).cloned().unwrap_or_default();
+        match e.kind.as_str() {
+            "runner" if genesis => {
+                self.here = true;
+                self.kind = "runner".to_string();
+                self.name = f("name");
+                self.runner_key = e.author.clone();
+            }
+            "agent" if genesis => {
+                self.here = true;
+                self.kind = "agent".to_string();
+                self.agent = Agent { name: f("name"), author: e.author.clone(), runner: f("runner"), run: f("run"), dir: f("dir"), prompt: e.rest.clone(), ..Agent::default() };
+            }
+            "running" if self.kind == "agent" && e.author == self.agent.runner && self.agent.why.is_none() => {
+                self.agent.session = f("session");
+            }
+            "stop" if self.kind == "agent" && e.author == self.agent.author => self.agent.stop = true,
+            "ended" if self.kind == "agent" && e.author == self.agent.runner && self.agent.why.is_none() => {
+                self.agent.why = Some(f("why"));
+            }
+            _ => {}
+        }
+    }
+}
+
+struct State {
+    me: String,
+    /// my runner key, once announced as a runner
+    runner: String,
+    machines: BTreeMap<String, Machine>,
+}
+
+static STATE: StateCell<State> = StateCell::new();
+
+// ── values ──────────────────────────────────────────────────────────────────
+
+fn s(x: &str) -> Value {
+    Value::String(x.to_string())
+}
+
+fn strings(v: &[String]) -> Value {
+    Value::List { elem_type: ValueType::String, items: v.iter().map(|x| s(x)).collect() }
+}
+
+fn rec(name: &str, fields: Vec<(&str, Value)>) -> Value {
+    Value::Record { type_name: name.to_string(), fields: fields.into_iter().map(|(n, v)| (n.to_string(), v)).collect() }
+}
+
+fn list(t: &str, items: Vec<Value>) -> Value {
+    Value::List { elem_type: ValueType::Record(t.to_string()), items }
+}
+
+fn field<'a>(v: &'a Value, name: &str) -> Option<&'a Value> {
+    match v {
+        Value::Record { fields, .. } => fields.iter().find(|(n, _)| n == name).map(|(_, v)| v),
+        _ => None,
+    }
+}
+
+fn items(v: &Value) -> &[Value] {
+    match v {
+        Value::List { items, .. } => items,
+        _ => &[],
+    }
+}
+
+fn text(v: Option<&Value>) -> String {
+    match v {
+        Some(Value::String(x)) => x.clone(),
+        _ => String::new(),
+    }
+}
+
+fn texts(v: Option<&Value>) -> Vec<String> {
+    v.map(|l| items(l).iter().map(|x| text(Some(x))).collect()).unwrap_or_default()
+}
+
+fn as_bytes(v: Option<&Value>) -> Vec<u8> {
+    v.map(|l| items(l).iter().filter_map(|x| if let Value::U8(b) = x { Some(*b) } else { None }).collect()).unwrap_or_default()
+}
+
+/// The ok of a result value
+fn ok(v: Value) -> Result<Value, String> {
+    match v {
+        Value::Result { value: Ok(v), .. } => Ok(*v),
+        Value::Result { value: Err(e), .. } => Err(text(Some(&e))),
+        other => Err(format!("{:?}", other)),
+    }
+}
+
+fn answer(r: Result<Value, String>, ok_type: ValueType) -> Value {
+    match r {
+        Ok(v) => Value::Result { ok_type, err_type: ValueType::String, value: Ok(Box::new(v)) },
+        Err(e) => Value::Result { ok_type, err_type: ValueType::String, value: Err(Box::new(Value::String(e))) },
+    }
+}
+
+fn string(r: Result<String, String>) -> Value {
+    answer(r.map(Value::String), ValueType::String)
+}
+
+fn is_id(x: &str) -> bool {
+    x.len() == 64 && x.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn unhex(h: &str) -> Option<Vec<u8>> {
+    if h.len() % 2 != 0 {
+        return None;
+    }
+    let n = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        _ => None,
+    };
+    h.as_bytes().chunks(2).map(|p| Some(n(p[0])? << 4 | n(p[1])?)).collect()
+}
+
+fn set_up() -> Result<(), String> {
+    if STATE.is_set() {
+        Ok(())
+    } else {
+        Err("agent rules: not set up".to_string())
+    }
+}
+
+/// A head line's value: one line, nothing that would read as another line
+fn one_line(what: &str, x: &str) -> Result<String, String> {
+    let x = x.trim();
+    if x.is_empty() || x.len() > 1024 || x.contains('\n') || x.contains('\r') {
+        return Err(format!("{} is one line, at most 1024 bytes", what));
+    }
+    Ok(x.to_string())
+}
+
+/// An event as ntwk-client read it, as an agent sees it: its kind, its head's lines, and the rest
+fn agent_event(e: &Value) -> Ev {
+    let body = as_bytes(field(e, "body"));
+    let body = String::from_utf8_lossy(&body);
+    let (head, rest) = body.split_once("\n\n").unwrap_or((&body, ""));
+    let mut fields = BTreeMap::new();
+    for line in head.lines() {
+        if let Some((k, v)) = line.split_once(' ') {
+            fields.entry(k.to_string()).or_insert_with(|| v.to_string());
+        }
+    }
+    let kind = fields.get("kind").cloned().unwrap_or_default();
+    Ev { id: text(field(e, "id")), author: text(field(e, "author")), kind, fields, rest: rest.to_string(), parents: texts(field(e, "parents")), depth: None }
+}
+
+fn agent_value(m: &Machine) -> Value {
+    let a = &m.agent;
+    rec(
+        "agent",
+        vec![
+            ("id", s(&m.id)),
+            ("name", s(&a.name)),
+            ("author", s(&a.author)),
+            ("runner", s(&a.runner)),
+            ("run", s(&a.run)),
+            ("dir", s(&a.dir)),
+            ("prompt", s(&a.prompt)),
+            ("status", s(a.status())),
+            ("session", s(&a.session)),
+            ("why", s(a.why.as_deref().unwrap_or(""))),
+        ],
+    )
+}
+
+fn publish(key: &str, sm: Option<&str>, parents: Vec<String>, body: String) -> Result<String, String> {
+    let sm = Value::Option { inner_type: ValueType::String, value: sm.map(|x| Box::new(s(x))) };
+    node_publish(key.to_string(), sm, parents, body.into_bytes())
+}
+
+/// An agent's heads, to be a new event's parents, if `who` may write `what` in it
+fn heads(agent: &str, what: &str) -> Result<Vec<String>, String> {
+    set_up()?;
+    STATE.with(|st| {
+        let m = st.machines.get(agent).filter(|m| m.kind == "agent").ok_or("no such agent")?;
+        let a = &m.agent;
+        if a.why.is_some() {
+            return Err("it has ended".to_string());
+        }
+        let allowed = match what {
+            "stop" => a.author == st.me,
+            _ => !st.runner.is_empty() && a.runner == st.runner,
+        };
+        if !allowed {
+            return Err(match what {
+                "stop" => "you didn't start it".to_string(),
+                _ => "it isn't this runner's".to_string(),
+            });
+        }
+        Ok(m.heads.iter().take(MAX_PARENTS).cloned().collect())
+    })
+}
+
+// ── ntwk:agents/rules ───────────────────────────────────────────────────────
+
+#[export(name = "ntwk:agents/rules.setup")]
+fn setup(node: String, watcher: String) -> Value {
+    string((|| {
+        node_use(node)?;
+        let me = node_key(KEY.to_string())?;
+        STATE.set(State { me: me.clone(), runner: String::new(), machines: BTreeMap::new() });
+        // every event from the first: the machines, and the ones still to come
+        let every = Value::Option { inner_type: ValueType::List(Box::new(ValueType::String)), value: None };
+        let since = Value::Option { inner_type: ValueType::U64, value: Some(Box::new(Value::U64(0))) };
+        node_watch(watcher, every, since)?;
+        Ok(me)
+    })())
+}
+
+fn my_key() -> String {
+    if STATE.is_set() {
+        STATE.with(|st| st.me.clone())
+    } else {
+        String::new()
+    }
+}
+
+#[export(name = "ntwk:agents/rules.me")]
+fn me() -> String {
+    my_key()
+}
+
+#[export(name = "ntwk:agents/rules.agents")]
+fn agents() -> Value {
+    let items = if STATE.is_set() { STATE.with(|st| st.machines.values().filter(|m| m.kind == "agent").map(agent_value).collect()) } else { Vec::new() };
+    list("agent", items)
+}
+
+#[export(name = "ntwk:agents/rules.runners")]
+fn runners() -> Value {
+    let items = if STATE.is_set() {
+        STATE.with(|st| st.machines.values().filter(|m| m.kind == "runner").map(|m| rec("runner", vec![("key", s(&m.runner_key)), ("name", s(&m.name))])).collect())
+    } else {
+        Vec::new()
+    };
+    list("runner", items)
+}
+
+#[export(name = "ntwk:agents/rules.start")]
+fn start(name: String, runner: String, run: String, dir: String, prompt: String) -> Value {
+    string((|| {
+        set_up()?;
+        let name = one_line("a name", &name)?;
+        if name.len() > 64 || name.contains(' ') {
+            return Err("a name is one word, at most 64 bytes".to_string());
+        }
+        if !is_id(&runner) {
+            return Err("a runner is a key: 64 hex".to_string());
+        }
+        if run != "claude-code" && run != "command" {
+            return Err("an agent runs as claude-code or command".to_string());
+        }
+        let dir = one_line("a directory", &dir)?;
+        if !dir.starts_with('/') {
+            return Err("the directory is a full path".to_string());
+        }
+        if run == "command" && prompt.trim().is_empty() {
+            return Err("a command agent needs its command".to_string());
+        }
+        publish(KEY, None, Vec::new(), format!("kind agent\nname {}\nrunner {}\nrun {}\ndir {}\nnonce {:016x}\n\n{}", name, runner, run, dir, random_u64(), prompt))
+    })())
+}
+
+#[export(name = "ntwk:agents/rules.stop")]
+fn stop(agent: String) -> Value {
+    string((|| {
+        let parents = heads(&agent, "stop")?;
+        publish(KEY, Some(&agent), parents, "kind stop\n".to_string())
+    })())
+}
+
+#[export(name = "ntwk:agents/rules.announce")]
+fn announce(name: String) -> Value {
+    string((|| {
+        set_up()?;
+        let name = one_line("a runner's name", &name)?;
+        let key = node_key(RUNNER_KEY.to_string())?;
+        STATE.with_mut(|st| st.runner = key.clone());
+        // the same each time (no nonce), so it's one machine: a second publish is the same event
+        let known = STATE.with(|st| st.machines.values().any(|m| m.kind == "runner" && m.runner_key == key && m.name == name));
+        if !known {
+            if let Err(e) = publish(RUNNER_KEY, None, Vec::new(), format!("kind runner\nname {}\n", name)) {
+                if !e.contains("exist") {
+                    return Err(e);
+                }
+            }
+        }
+        Ok(key)
+    })())
+}
+
+#[export(name = "ntwk:agents/rules.running")]
+fn running(agent: String, session: String) -> Value {
+    string((|| {
+        let session = one_line("a session", &session)?;
+        let parents = heads(&agent, "running")?;
+        publish(RUNNER_KEY, Some(&agent), parents, format!("kind running\nsession {}\n", session))
+    })())
+}
+
+#[export(name = "ntwk:agents/rules.ended")]
+fn ended(agent: String, why: String) -> Value {
+    string((|| {
+        let why = one_line("why it ended", &why)?;
+        let parents = heads(&agent, "ended")?;
+        publish(RUNNER_KEY, Some(&agent), parents, format!("kind ended\nwhy {}\n", why))
+    })())
+}
+
+#[export(name = "ntwk:agents/rules.noted")]
+fn noted(msg: Vec<u8>) -> Value {
+    let empty = || rec("noted", vec![("events", list("stored-event", Vec::new())), ("policy", Value::Bool(false))]);
+    if !STATE.is_set() {
+        return empty();
+    }
+    let Value::Option { value: Some(n), .. } = notification(msg) else { return empty() };
+    // the events of machines held, the geneses (which may start one), and the events of those in
+    // the same notification (a replay from the first event brings a machine whole)
+    let stored = items(field(&n, "stored").unwrap_or(&Value::Bool(false)));
+    let geneses: BTreeSet<String> = stored
+        .iter()
+        .filter_map(|e| {
+            let (id, sm) = (text(field(e, "id")), text(field(e, "sm")));
+            (id == sm).then_some(id)
+        })
+        .collect();
+    let wanted: Vec<String> = STATE.with(|st| {
+        stored
+            .iter()
+            .filter_map(|e| {
+                let (id, sm) = (text(field(e, "id")), text(field(e, "sm")));
+                (geneses.contains(&sm) || st.machines.contains_key(&sm)).then_some(id)
+            })
+            .collect()
+    });
+    if wanted.is_empty() {
+        return empty();
+    }
+    let got = match ok(node_events(wanted)) {
+        Ok(v) => v,
+        Err(_) => return empty(),
+    };
+    let (mut events, mut policy) = (Vec::new(), false);
+    STATE.with_mut(|st| {
+        for e in items(&got) {
+            let sm = text(field(e, "sm"));
+            let genesis = matches!(field(e, "genesis"), Some(Value::Bool(true)));
+            let ev = agent_event(e);
+            if genesis && ev.kind != "agent" && ev.kind != "runner" {
+                continue;
+            }
+            if genesis && !st.machines.contains_key(&sm) {
+                st.machines.insert(sm.clone(), Machine::new(&sm));
+                policy = true;
+            }
+            let Some(m) = st.machines.get_mut(&sm) else { continue };
+            events.push(rec("stored-event", vec![("id", s(&ev.id)), ("scopes", strings(&[sm.clone()]))]));
+            let was_here = m.here;
+            m.take(ev);
+            policy |= m.here && !was_here;
+        }
+    });
+    rec("noted", vec![("events", list("stored-event", events)), ("policy", Value::Bool(policy))])
+}
+
+// ── ntwk:sync/app: every machine syncs with my own nodes ────────────────────
+
+#[export(name = "ntwk:sync/app.key")]
+fn app_key() -> String {
+    my_key()
+}
+
+#[export(name = "ntwk:sync/app.sign")]
+fn app_sign(data: Vec<u8>) -> Result<Vec<u8>, String> {
+    let sig = key_sign(KEY.to_string(), data)?;
+    unhex(&sig).filter(|b| b.len() == 64).ok_or_else(|| "sign: not 64 bytes".to_string())
+}
+
+#[export(name = "ntwk:sync/app.nonce")]
+fn app_nonce() -> String {
+    format!("{:016x}{:016x}", random_u64(), random_u64())
+}
+
+#[export(name = "ntwk:sync/app.knows")]
+fn app_knows(key: String) -> bool {
+    STATE.is_set() && STATE.with(|st| key == st.me)
+}
+
+#[export(name = "ntwk:sync/app.offer")]
+fn app_offer(key: String) -> Vec<String> {
+    if !STATE.is_set() {
+        return Vec::new();
+    }
+    STATE.with(|st| if key == st.me { st.machines.keys().cloned().collect() } else { Vec::new() })
+}
+
+#[export(name = "ntwk:sync/app.take-up")]
+fn app_take_up(key: String, scope: String) -> bool {
+    // another node of mine has a machine: so do I
+    STATE.is_set()
+        && is_id(&scope)
+        && STATE.with_mut(|st| {
+            if key != st.me {
+                return false;
+            }
+            st.machines.entry(scope.clone()).or_insert_with(|| Machine::new(&scope));
+            true
+        })
+}
+
+fn under<'a>(ids: &'a BTreeSet<String>, prefix: &str) -> Vec<&'a String> {
+    ids.range(prefix.to_string()..).take_while(|i| i.starts_with(prefix)).collect()
+}
+
+#[export(name = "ntwk:sync/app.ids")]
+fn app_ids(scope: String, prefix: String) -> Vec<String> {
+    if !STATE.is_set() {
+        return Vec::new();
+    }
+    STATE.with(|st| st.machines.get(&scope).map(|m| under(&m.ids, &prefix).into_iter().cloned().collect()).unwrap_or_default())
+}
+
+/// The sum mod 2^256 of ids, as 64 hex
+fn sum(ids: &[&String]) -> String {
+    let mut acc = [0u64; 4];
+    for id in ids {
+        let mut carry = 0u128;
+        for limb in (0..4).rev() {
+            let part = id.get(limb * 16..limb * 16 + 16).and_then(|p| u64::from_str_radix(p, 16).ok()).unwrap_or(0);
+            let t = acc[limb] as u128 + part as u128 + carry;
+            acc[limb] = t as u64;
+            carry = t >> 64;
+        }
+    }
+    acc.iter().map(|l| format!("{:016x}", l)).collect()
+}
+
+#[export(name = "ntwk:sync/app.fingerprints")]
+fn app_fingerprints(scope: String, prefixes: Vec<String>) -> Value {
+    let empty = BTreeSet::new();
+    let items = if !STATE.is_set() {
+        Vec::new()
+    } else {
+        STATE.with(|st| {
+            let ids = st.machines.get(&scope).map(|m| &m.ids).unwrap_or(&empty);
+            prefixes
+                .iter()
+                .map(|p| {
+                    let these = under(ids, p);
+                    rec("fingerprint", vec![("sum", s(&sum(&these))), ("count", Value::U64(these.len() as u64))])
+                })
+                .collect()
+        })
+    };
+    list("fingerprint", items)
+}
+
+#[export(name = "ntwk:sync/app.in-scopes")]
+fn app_in_scopes(scopes: Vec<String>, ids: Vec<String>) -> Vec<String> {
+    if !STATE.is_set() {
+        return Vec::new();
+    }
+    STATE.with(|st| ids.into_iter().filter(|i| scopes.iter().any(|sc| st.machines.get(sc).map_or(false, |m| m.ids.contains(i)))).collect())
+}
+
+#[export(name = "ntwk:sync/app.scopes-of")]
+fn app_scopes_of(t: Vec<u8>) -> Vec<String> {
+    match ok(read_event(t)) {
+        Ok(e) => vec![text(field(&e, "sm"))],
+        Err(_) => Vec::new(),
+    }
+}
+
+#[export(name = "ntwk:sync/app.get")]
+fn app_get(ids: Vec<String>) -> Value {
+    ok(node_files(ids)).unwrap_or_else(|_| list("event-file", Vec::new()))
+}
+
+#[export(name = "ntwk:sync/app.admit")]
+fn app_admit(file: Vec<u8>) -> Result<String, String> {
+    node_admit(file)
+}

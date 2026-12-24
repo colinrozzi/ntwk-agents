@@ -1,0 +1,151 @@
+// The agents' rules: what their events say, who may write each, and who they sync with. A
+// package: the agent core links it with ntwk-sync (to which it gives ntwk:sync/app) and
+// ntwk-client (its node).
+//
+// Two kinds of state machine. A runner's (one event, by the runner's own key, ntwk-runner):
+//
+//   kind runner\nname <name>\n                  a runner: what it's called
+//
+// and an agent's, whose events are (each by whom):
+//
+//   kind agent\nname <name>\nrunner <key>\nrun <kind>\ndir <dir>\nnonce <n>\n\n<prompt>
+//                                               the genesis, by you: start an agent. <kind> is
+//                                               claude-code (the prompt is its first message)
+//                                               or command (the prompt is the command line)
+//   kind running\nsession <session>\n           by its runner: it's running; attach to <session>
+//   kind stop\n                                 by whoever started it: stop it
+//   kind ended\nwhy <why>\n                     by its runner: it ended, and why
+//
+// An event by anyone else is ignored. Each new event's parents are the machine's heads, and
+// events are applied in the order every node agrees on: by depth, then id. An agent's status
+// follows: starting, running, stopping (asked to stop), ended.
+//
+// For now one person: every machine syncs with the nodes of my own key (ntwk-me), and nothing
+// else.
+
+record agent {
+    id: string,
+    name: string,
+    // who started it
+    author: string,
+    // the runner's key
+    runner: string,
+    // claude-code or command
+    run: string,
+    dir: string,
+    prompt: string,
+    // starting, running, stopping or ended
+    status: string,
+    // the tmux session, once running
+    session: string,
+    // why it ended
+    why: string,
+}
+
+record runner {
+    key: string,
+    name: string,
+}
+
+// ntwk-sync's (../ntwk/sync/package/sync.pact)
+record stored-event {
+    id: string,
+    scopes: list<string>,
+}
+
+record fingerprint {
+    sum: string,
+    count: u64,
+}
+
+record event-file {
+    id: string,
+    file: list<u8>,
+}
+
+// ntwk-client's (../ntwk/client/client.pact)
+record event {
+    id: string,
+    author: string,
+    sm: string,
+    genesis: bool,
+    parents: list<string>,
+    body: list<u8>,
+}
+
+record stored {
+    pos: u64,
+    id: string,
+    sm: string,
+    author: string,
+    parents: list<string>,
+}
+
+record notification {
+    watch: string,
+    stored: list<stored>,
+}
+
+// what a watch notification changed
+record noted {
+    // the new events, for ntwk-sync to push
+    events: list<stored-event>,
+    // the sync policy changed (a machine arrived): ntwk-sync should refresh
+    policy: bool,
+}
+
+imports {
+    theater:simple/keys {
+        key-new: func(name: string) -> result<string, string>,
+        public: func(name: string) -> result<string, string>,
+        sign: func(name: string, data: list<u8>) -> result<string, string>,
+    }
+    theater:simple/random {
+        random-u64: func() -> u64,
+    }
+    ntwk:client/node {
+        use: func(node: string) -> result<_, string>,
+        key: func(name: string) -> result<string, string>,
+        publish: func(key: string, sm: option<string>, parents: list<string>, body: list<u8>) -> result<string, string>,
+        admit: func(file: list<u8>) -> result<string, string>,
+        files: func(ids: list<string>) -> result<list<event-file>, string>,
+        events: func(ids: list<string>) -> result<list<event>, string>,
+        watch: func(watcher: string, sms: option<list<string>>, since: option<u64>) -> result<string, string>,
+        unwatch: func(watch: string) -> result<_, string>,
+    }
+    ntwk:client/events {
+        read: func(text: list<u8>) -> result<event, string>,
+        notification: func(message: list<u8>) -> option<notification>,
+    }
+}
+
+exports {
+    // once: the node, and the actor its watch tells (pass those messages to noted). Answers my key
+    ntwk:agents/rules.setup: func(node: string, watcher: string) -> result<string, string>,
+    ntwk:agents/rules.me: func() -> string,
+    ntwk:agents/rules.agents: func() -> list<agent>,
+    ntwk:agents/rules.runners: func() -> list<runner>,
+    // start an agent: answers its id
+    ntwk:agents/rules.start: func(name: string, runner: string, run: string, dir: string, prompt: string) -> result<string, string>,
+    ntwk:agents/rules.stop: func(agent: string) -> result<string, string>,
+    // as a runner (with the key ntwk-runner): say who I am (answers my runner key), and what
+    // became of an agent
+    ntwk:agents/rules.announce: func(name: string) -> result<string, string>,
+    ntwk:agents/rules.running: func(agent: string, session: string) -> result<string, string>,
+    ntwk:agents/rules.ended: func(agent: string, why: string) -> result<string, string>,
+    // a watch notification arrived
+    ntwk:agents/rules.noted: func(message: list<u8>) -> noted,
+
+    ntwk:sync/app.key: func() -> string,
+    ntwk:sync/app.sign: func(data: list<u8>) -> result<list<u8>, string>,
+    ntwk:sync/app.nonce: func() -> string,
+    ntwk:sync/app.knows: func(key: string) -> bool,
+    ntwk:sync/app.offer: func(key: string) -> list<string>,
+    ntwk:sync/app.take-up: func(key: string, scope: string) -> bool,
+    ntwk:sync/app.ids: func(scope: string, prefix: string) -> list<string>,
+    ntwk:sync/app.fingerprints: func(scope: string, prefixes: list<string>) -> list<fingerprint>,
+    ntwk:sync/app.in-scopes: func(scopes: list<string>, ids: list<string>) -> list<string>,
+    ntwk:sync/app.scopes-of: func(text: list<u8>) -> list<string>,
+    ntwk:sync/app.get: func(ids: list<string>) -> list<event-file>,
+    ntwk:sync/app.admit: func(file: list<u8>) -> result<string, string>,
+}

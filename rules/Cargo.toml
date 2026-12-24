@@ -1,0 +1,18 @@
+[package]
+name = "agent-rules"
+version = "0.1.0"
+edition = "2021"
+description = "The agents' rules, as a packr package: their events, who may write each, and the sync policy"
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+packr-guest = "0.24"
+theater-guest = { path = "../../theater/crates/theater-guest" }
+
+[profile.release]
+opt-level = "s"
+lto = true

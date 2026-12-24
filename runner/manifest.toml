@@ -1,0 +1,17 @@
+# What the runner runs with (built into the runtime as `agent-runner`): tmux, for its agents'
+# sessions, and test, to see that a directory is there. Nothing else: an agent runs inside tmux.
+name = "agent-runner"
+version = "0.1.0"
+package = "agent-runner"
+
+[[handler]]
+type = "self"
+
+# to call its core
+[[handler]]
+type = "rpc"
+
+[[handler]]
+type = "process"
+allowed_programs = ["tmux", "test"]
+inherit_env = true

@@ -1,0 +1,30 @@
+# What the agent core runs with (the composed build/agent-core.wasm, built into the runtime as
+# `agent-core`). Fill in {listen}: where it syncs with other agent cores; and {keys}: the keys it
+# may use: "ntwk-me", and on a runner also "ntwk-runner" (what the runner writes with).
+name = "agent-core"
+version = "0.1.0"
+package = "agent-core"
+
+[[handler]]
+type = "self"
+
+# to call its node
+[[handler]]
+type = "rpc"
+
+# its sync connections: it listens here, and connects to peers
+[[handler]]
+type = "tcp"
+allowed_listen = ["{listen}"]
+
+[[handler]]
+type = "keys"
+keys = [{keys}]
+
+# nonces
+[[handler]]
+type = "random"
+
+# its node's watch
+[[handler]]
+type = "message-server"
