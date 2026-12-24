@@ -28,6 +28,8 @@ struct State {
     core: String,
     key: String,
     socket: String,
+    /// where workspaces go: "" for beside an agent's first repo, in `.agents`
+    workspaces: String,
     /// (agent, what) published, until the core shows it: not published again meanwhile
     done: BTreeSet<(String, String)>,
 }
@@ -96,6 +98,11 @@ fn call(f: &str, args: Vec<Value>) -> Result<Value, String> {
 
 /// Run a program to its end: its exit code and stdout
 fn run(program: &str, args: Vec<String>) -> Result<(i32, String), String> {
+    run_all(program, args).map(|(code, out, _)| (code, out))
+}
+
+/// Run a program to its end: its exit code, stdout and stderr
+fn run_all(program: &str, args: Vec<String>) -> Result<(i32, String, String), String> {
     let spec = Value::Record {
         type_name: "spawn-spec".to_string(),
         fields: vec![
@@ -124,7 +131,22 @@ fn run(program: &str, args: Vec<String>) -> Result<(i32, String), String> {
         },
         _ => -1,
     };
-    Ok((code, String::from_utf8_lossy(&bytes(field(&out, "stdout"))).into_owned()))
+    Ok((code, String::from_utf8_lossy(&bytes(field(&out, "stdout"))).into_owned(), String::from_utf8_lossy(&bytes(field(&out, "stderr"))).into_owned()))
+}
+
+fn strs(args: &[&str]) -> Vec<String> {
+    args.iter().map(|a| a.to_string()).collect()
+}
+
+/// git, in a repo or worktree: exit code, stdout, and the first line of stderr
+fn git(dir: &str, args: &[&str]) -> Result<(i32, String, String), String> {
+    let mut all = strs(&["-C", dir]);
+    all.extend(strs(args));
+    run_all("git", all).map(|(c, o, e)| (c, o, e.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string()))
+}
+
+fn is_dir(dir: &str) -> bool {
+    matches!(run("test", strs(&["-d", dir])), Ok((0, _)))
 }
 
 fn tmux(args: &[&str]) -> Result<(i32, String), String> {
@@ -203,12 +225,25 @@ fn command(a: &Value) -> Vec<String> {
 
 /// Publish what became of an agent, once
 fn tell(id: &str, what: &str, detail: &str) {
-    let k = (id.to_string(), what.to_string());
+    tell_with(id, what, detail, None)
+}
+
+fn tell_with(id: &str, what: &str, detail: &str, ws: Option<&Workspace>) {
+    tell_as(id, what, what, detail, ws)
+}
+
+/// Publish what became of an agent, once for each `once`: what, or which ask it answers
+fn tell_as(id: &str, once: &str, what: &str, detail: &str, ws: Option<&Workspace>) {
+    let k = (id.to_string(), once.to_string());
     if STATE.with(|st| st.done.contains(&k)) {
         return;
     }
     let r = match what {
-        "running" => call("running", vec![s(id), s(detail)]),
+        "running" => {
+            let (w, b) = ws.map(|w| (w.dir.clone(), w.branch.clone())).unwrap_or_default();
+            call("running", vec![s(id), s(detail), s(&w), s(&b)])
+        }
+        "cleaned" => call("cleaned", vec![s(id), s(detail)]),
         _ => call("ended", vec![s(id), s(detail)]),
     };
     match r {
@@ -220,9 +255,143 @@ fn tell(id: &str, what: &str, detail: &str) {
     }
 }
 
+// ── workspaces ──────────────────────────────────────────────────────────────
+
+/// An agent's workspace: a worktree of each of its repos, side by side as the repos are (so a
+/// path from one to another, like ../ntwk, still works), on a branch of the agent's own
+struct Workspace {
+    dir: String,
+    branch: String,
+    base: String,
+    /// (repo, its worktree)
+    trees: Vec<(String, String)>,
+}
+
+fn base_name(path: &str) -> &str {
+    path.trim_end_matches('/').rsplit('/').next().unwrap_or(path)
+}
+
+fn parent(path: &str) -> &str {
+    let p = path.trim_end_matches('/');
+    match p.rfind('/') {
+        Some(0) => "/",
+        Some(i) => &p[..i],
+        None => ".",
+    }
+}
+
+/// An agent's workspace, if it has repos
+fn workspace(a: &Value, session: &str) -> Option<Workspace> {
+    let repos: Vec<String> = text(field(a, "repos")).split_whitespace().map(|r| r.to_string()).collect();
+    if repos.is_empty() {
+        return None;
+    }
+    let root = STATE.with(|st| st.workspaces.clone());
+    let root = if root.is_empty() { format!("{}/.agents", parent(&repos[0])) } else { root };
+    let dir = format!("{}/{}", root.trim_end_matches('/'), session);
+    let trees = repos.iter().map(|r| (r.clone(), format!("{}/{}", dir, base_name(r)))).collect();
+    Some(Workspace { dir, branch: format!("agent/{}", session), base: text(field(a, "base")), trees })
+}
+
+/// Make a workspace's worktrees (keeping any already there: a runner before this one's)
+fn make(w: &Workspace) -> Result<(), String> {
+    let mut names = BTreeSet::new();
+    for (repo, _) in &w.trees {
+        if !names.insert(base_name(repo).to_string()) {
+            return Err(format!("two repos named {}", base_name(repo)));
+        }
+    }
+    for (repo, tree) in &w.trees {
+        if is_dir(tree) {
+            continue;
+        }
+        let base = if w.base.is_empty() { "HEAD" } else { &w.base };
+        let (code, _, err) = git(repo, &["worktree", "add", "-b", &w.branch, tree, base])?;
+        if code != 0 {
+            // the branch is there from an attempt before: use it
+            let (code2, _, err2) = git(repo, &["worktree", "add", tree, &w.branch])?;
+            if code2 != 0 {
+                return Err(format!("{}: {}", base_name(repo), if err.is_empty() { err2 } else { err }));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Why removing a workspace would lose work, if it would: changes not committed, or commits
+/// that no other branch or remote has
+fn would_lose(w: &Workspace) -> Option<String> {
+    for (_, tree) in &w.trees {
+        if !is_dir(tree) {
+            continue;
+        }
+        let name = base_name(tree);
+        if let Ok((0, out, _)) = git(tree, &["status", "--porcelain"]) {
+            if !out.trim().is_empty() {
+                return Some(format!("uncommitted changes in {}", name));
+            }
+        }
+        // commits that only its branch has: on no other branch, and on no remote
+        let own = format!("--exclude={}", w.branch.trim_start_matches("refs/heads/"));
+        if let Ok((0, out, _)) = git(tree, &["log", "--oneline", "HEAD", "--not", &own, "--branches", "--remotes"]) {
+            let n = out.lines().filter(|l| !l.trim().is_empty()).count();
+            if n > 0 {
+                return Some(format!("{} commit{} in {} on no remote", n, if n == 1 { "" } else { "s" }, name));
+            }
+        }
+    }
+    None
+}
+
+/// Remove a workspace: its worktrees, its branch, and its folder
+fn remove(w: &Workspace, force: bool) -> Result<(), String> {
+    for (repo, tree) in &w.trees {
+        if is_dir(tree) {
+            let mut args = vec!["worktree", "remove"];
+            if force {
+                args.push("--force");
+            }
+            args.push(tree);
+            let (code, _, err) = git(repo, &args)?;
+            if code != 0 {
+                return Err(format!("{}: {}", base_name(repo), err));
+            }
+        }
+        let _ = git(repo, &["branch", "-D", &w.branch]);
+    }
+    let _ = run("rmdir", strs(&[&w.dir]));
+    Ok(())
+}
+
+fn clean(a: &Value, id: &str, session: &str) {
+    // once for each time it's asked
+    let once = format!("cleaned {:?}", field(a, "cleans"));
+    let tell = |_: &str, _: &str, why: &str| tell_as(id, &once, "cleaned", why, None);
+    let Some(w) = workspace(a, session) else { return tell(id, "cleaned", "kept: it has no workspace") };
+    let force = text(field(a, "clean")) == "asked force";
+    if !force {
+        if let Some(why) = would_lose(&w) {
+            return tell(id, "cleaned", &format!("kept: {} (/clean force removes it anyway)", why));
+        }
+    }
+    match remove(&w, force) {
+        Ok(()) => tell(id, "cleaned", "done"),
+        Err(e) => tell(id, "cleaned", &format!("kept: {}", e)),
+    }
+}
+
 fn start(a: &Value, id: &str, session: &str) {
-    let dir = text(field(a, "dir"));
-    if !matches!(run("test", vec!["-d".to_string(), dir.clone()]), Ok((0, _))) {
+    let ws = workspace(a, session);
+    let dir = match &ws {
+        Some(w) => {
+            if let Err(e) = make(w) {
+                return tell(id, "ended", &format!("couldn't make its workspace: {}", e));
+            }
+            w.trees[0].1.clone()
+        }
+        None => text(field(a, "dir")),
+    };
+    if !is_dir(&dir) {
         // tmux would start it in the home directory instead: don't
         return tell(id, "ended", &format!("no such directory: {}", dir));
     }
@@ -238,10 +407,10 @@ fn start(a: &Value, id: &str, session: &str) {
     args.extend([";", "respawn-pane", "-k", "-t", &target, "-c", &dir]);
     args.extend(cmd.iter().map(|c| c.as_str()));
     match tmux(&args) {
-        Ok((0, _)) => tell(id, "running", session),
+        Ok((0, _)) => tell_with(id, "running", session, ws.as_ref()),
         Ok((code, _)) => match pane(session) {
             Pane::Gone => tell(id, "ended", &format!("couldn't start it (tmux exit {})", code)),
-            _ => tell(id, "running", session),
+            _ => tell_with(id, "running", session, ws.as_ref()),
         },
         Err(e) => tell(id, "ended", &format!("couldn't start it: {}", e)),
     }
@@ -256,7 +425,7 @@ fn reconcile() -> Result<(), String> {
         match text(field(a, "status")).as_str() {
             "starting" => match pane(&session) {
                 // a runner before this one started it
-                Pane::Alive | Pane::Dead(_) => tell(&id, "running", &session),
+                Pane::Alive | Pane::Dead(_) => tell_with(&id, "running", &session, workspace(a, &session).as_ref()),
                 Pane::Gone if !STATE.with(|st| st.done.contains(&(id.clone(), "running".to_string()))) => start(a, &id, &session),
                 Pane::Gone => {}
             },
@@ -275,6 +444,7 @@ fn reconcile() -> Result<(), String> {
                 }
                 tell(&id, "ended", if had { "stopped" } else { "stopped before it started" });
             }
+            "ended" if text(field(a, "clean")).starts_with("asked") => clean(a, &id, &session),
             // ended: the core shows it, so forget what was published
             _ => STATE.with_mut(|st| st.done.retain(|(i, _)| *i != id)),
         }
@@ -290,8 +460,8 @@ fn init(_config: Value) -> Value {
 }
 
 #[export(name = "ntwk:agents/runner.setup")]
-fn setup(core: String, name: String, socket: String) -> Value {
-    STATE.set(State { core, key: String::new(), socket, done: BTreeSet::new() });
+fn setup(core: String, name: String, socket: String, workspaces: String) -> Value {
+    STATE.set(State { core, key: String::new(), socket, workspaces, done: BTreeSet::new() });
     let r = call("announce", vec![s(&name)]).and_then(|k| match k {
         Value::String(k) => Ok(k),
         other => Err(format!("announce: {:?}", other)),

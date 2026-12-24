@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use ntwk_host::theater::actor::ActorHandle;
 use ntwk_host::theater::id::TheaterId;
-use ntwk_host::theater::pack_bridge::Value;
+use ntwk_host::theater::pack_bridge::{Value, ValueType};
 
 /// Where agent cores on this machine list themselves, to find each other: `$NTWK_PEERS/agents`
 pub fn default_peers_dir() -> PathBuf {
@@ -36,6 +36,14 @@ pub struct Agent {
     pub session: String,
     /// why it ended
     pub why: String,
+    /// with a workspace of its own: its repos, and the ref its worktrees start from
+    pub repos: Vec<String>,
+    pub base: String,
+    /// once running: its workspace, and the branch it works on there
+    pub workspace: String,
+    pub branch: String,
+    /// its workspace's removal: "", asked, asked force, done, or kept: <why>
+    pub clean: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -50,6 +58,8 @@ pub struct RunnerOptions {
     pub name: String,
     /// `tmux -L <socket>`; none: tmux's own (what `tmux attach` finds)
     pub socket: Option<String>,
+    /// where agents' workspaces go; none: beside an agent's first repo, in `.agents`
+    pub workspaces: Option<PathBuf>,
 }
 
 /// What to run
@@ -92,11 +102,11 @@ impl App {
         let listen = vec![opts.sync.clone()];
         let runtime = runtime::start(&home, &opts.keys, listen.clone())?;
         let root = runtime.spawn_root(&home, listen, opts.runner.is_some()).await?;
-        let (name, socket) = match &opts.runner {
-            Some(r) => (r.name.clone(), r.socket.clone().unwrap_or_default()),
-            None => (String::new(), String::new()),
+        let (name, socket, workspaces) = match &opts.runner {
+            Some(r) => (r.name.clone(), r.socket.clone().unwrap_or_default(), r.workspaces.as_ref().map(|w| w.to_string_lossy().into_owned()).unwrap_or_default()),
+            None => (String::new(), String::new(), String::new()),
         };
-        runtime::call(&root, "ntwk:agents/app.setup", vec![s(&home.to_string_lossy()), s(&opts.sync), s(&name), s(&socket)]).await?;
+        runtime::call(&root, "ntwk:agents/app.setup", vec![s(&home.to_string_lossy()), s(&opts.sync), s(&name), s(&socket), s(&workspaces)]).await?;
         let discovery = ntwk_syncer::discover(root.clone(), "ntwk:agents/peers", opts.sync.clone(), opts.peers_dir.clone())?;
         let mut app = App { runtime, root, key: String::new(), sync: opts.sync, _discovery: discovery };
         app.key = text(app.call("me", vec![]).await?);
@@ -140,6 +150,11 @@ impl App {
                 status: string(field(a, "status")),
                 session: string(field(a, "session")),
                 why: string(field(a, "why")),
+                repos: string(field(a, "repos")).split_whitespace().map(String::from).collect(),
+                base: string(field(a, "base")),
+                workspace: string(field(a, "workspace")),
+                branch: string(field(a, "branch")),
+                clean: string(field(a, "clean")),
             })
             .collect())
     }
@@ -152,7 +167,23 @@ impl App {
     /// Start an agent on a runner: `run` is claude-code (the prompt its first message) or command
     /// (the prompt its command line). Answers its id
     pub async fn start(&self, name: &str, runner: &str, run: &str, dir: &str, prompt: &str) -> Result<String, String> {
-        self.call("start", vec![s(name), s(runner), s(run), s(dir), s(prompt)]).await.map(text)
+        self.call("start", vec![s(name), s(runner), s(run), s(dir), s(prompt), list(&[]), s("")]).await.map(text)
+    }
+
+    /// Start an agent in a workspace of its own: a worktree of each repo (full paths), from `base`
+    /// (empty: each repo's HEAD), on a branch of its own, side by side as the repos are. It starts
+    /// in the first. Answers its id
+    pub async fn start_in(&self, name: &str, runner: &str, run: &str, repos: &[String], base: &str, prompt: &str) -> Result<String, String> {
+        if repos.is_empty() {
+            return Err("a workspace needs a repo".to_string());
+        }
+        self.call("start", vec![s(name), s(runner), s(run), s(""), s(prompt), list(repos), s(base)]).await.map(text)
+    }
+
+    /// Remove an ended agent's workspace. Unless forced, its runner keeps it if that would lose
+    /// work: uncommitted changes, or commits on no other branch and no remote
+    pub async fn clean(&self, agent: &str, force: bool) -> Result<String, String> {
+        self.call("clean", vec![s(agent), Value::Bool(force)]).await.map(text)
     }
 
     pub async fn stop(&self, agent: &str) -> Result<String, String> {
@@ -170,6 +201,10 @@ impl App {
 
 fn s(x: &str) -> Value {
     Value::String(x.to_string())
+}
+
+fn list(xs: &[String]) -> Value {
+    Value::List { elem_type: ValueType::String, items: xs.iter().map(|x| s(x)).collect() }
 }
 
 fn text(v: Value) -> String {

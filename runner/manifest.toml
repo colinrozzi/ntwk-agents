@@ -1,5 +1,6 @@
 # What the runner runs with (built into the runtime as `agent-runner`): tmux, for its agents'
-# sessions, and test, to see that a directory is there. Nothing else: an agent runs inside tmux.
+# sessions; test, to see that a directory is there; git and rmdir, for workspaces. Nothing else:
+# an agent runs inside tmux.
 name = "agent-runner"
 version = "0.1.0"
 package = "agent-runner"
@@ -13,5 +14,5 @@ type = "rpc"
 
 [[handler]]
 type = "process"
-allowed_programs = ["tmux", "test"]
+allowed_programs = ["tmux", "test", "git", "rmdir"]
 inherit_env = true

@@ -26,6 +26,16 @@ record agent {
     session: string,
     // why it ended
     why: string,
+    // with a workspace: its repos (full paths, space between), and where its worktrees start
+    repos: string,
+    base: string,
+    // once running: the workspace, and its branch
+    workspace: string,
+    branch: string,
+    // its workspace's removal: "", asked, asked force, done, or kept: <why>
+    clean: string,
+    // how many times its removal has been asked for
+    cleans: u32,
 }
 
 record runner {
@@ -91,11 +101,13 @@ imports {
         me: func() -> string,
         agents: func() -> list<agent>,
         runners: func() -> list<runner>,
-        start: func(name: string, runner: string, run: string, dir: string, prompt: string) -> result<string, string>,
+        start: func(name: string, runner: string, run: string, dir: string, prompt: string, repos: list<string>, base: string) -> result<string, string>,
         stop: func(agent: string) -> result<string, string>,
+        clean: func(agent: string, force: bool) -> result<string, string>,
         announce: func(name: string) -> result<string, string>,
-        running: func(agent: string, session: string) -> result<string, string>,
+        running: func(agent: string, session: string, workspace: string, branch: string) -> result<string, string>,
         ended: func(agent: string, why: string) -> result<string, string>,
+        cleaned: func(agent: string, why: string) -> result<string, string>,
         noted: func(message: list<u8>) -> noted,
     }
     ntwk:sync/protocol {
@@ -115,12 +127,14 @@ exports {
     ntwk:agents/core.me: func() -> result<string, string>,
     ntwk:agents/core.agents: func() -> result<list<agent>, string>,
     ntwk:agents/core.runners: func() -> result<list<runner>, string>,
-    ntwk:agents/core.start: func(name: string, runner: string, run: string, dir: string, prompt: string) -> result<string, string>,
+    ntwk:agents/core.start: func(name: string, runner: string, run: string, dir: string, prompt: string, repos: list<string>, base: string) -> result<string, string>,
     ntwk:agents/core.stop: func(agent: string) -> result<string, string>,
+    ntwk:agents/core.clean: func(agent: string, force: bool) -> result<string, string>,
     // for a runner (whose app holds the key ntwk-runner)
     ntwk:agents/core.announce: func(name: string) -> result<string, string>,
-    ntwk:agents/core.running: func(agent: string, session: string) -> result<string, string>,
+    ntwk:agents/core.running: func(agent: string, session: string, workspace: string, branch: string) -> result<string, string>,
     ntwk:agents/core.ended: func(agent: string, why: string) -> result<string, string>,
+    ntwk:agents/core.cleaned: func(agent: string, why: string) -> result<string, string>,
 
     // for its host: once, the node and where to listen for peers (answers my key); then peers
     ntwk:agents/peers.setup: func(node: string, listen: string) -> result<string, string>,

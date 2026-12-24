@@ -55,9 +55,9 @@ exports {
     theater:simple/actor.init: func(config: value) -> result<_, string>,
 
     // once, from its host: the app's home (its node's store goes in <home>/node), where the core
-    // syncs, and, to be a runner, its name and tmux socket ("" for no runner; "" for tmux's own
-    // socket). Answers the core's id
-    ntwk:agents/app.setup: func(home: string, sync: string, runner: string, socket: string) -> result<string, string>,
+    // syncs, and, to be a runner, its name, tmux socket and workspaces ("" for no runner; "" for
+    // tmux's own socket; "" for beside an agent's repos). Answers the core's id
+    ntwk:agents/app.setup: func(home: string, sync: string, runner: string, socket: string, workspaces: string) -> result<string, string>,
     // the core running now (a restart makes a new one)
     ntwk:agents/app.core: func() -> result<string, string>,
 

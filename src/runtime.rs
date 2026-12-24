@@ -50,9 +50,11 @@ const CORE_WASM: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/bu
 /// The runner, built from runner/
 const RUNNER_WASM: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/runner/target/wasm32-unknown-unknown/release/agent_runner.wasm"));
 
-/// What a runner may run: tmux for its agents' sessions, test to see a directory is there
+/// What a runner may run: tmux for its agents' sessions, test to see a directory is there, and
+/// git and rmdir for their workspaces
 fn runner_programs() -> ProcessHandlerConfig {
-    ProcessHandlerConfig { allowed_programs: Some(vec!["tmux".to_string(), "test".to_string()]), inherit_env: true, ..ProcessHandlerConfig::default() }
+    let programs = ["tmux", "test", "git", "rmdir"].iter().map(|p| p.to_string()).collect();
+    ProcessHandlerConfig { allowed_programs: Some(programs), inherit_env: true, ..ProcessHandlerConfig::default() }
 }
 
 /// May spawn its own children, only of the packages built in here, and do nothing else to other
@@ -71,7 +73,7 @@ pub struct Runtime {
 /// - self, rpc, message-server (`router`), random, lifecycle (watching children)
 /// - filesystem, rooted at `home`; keys, from the folder `keys`
 /// - tcp: listening on `listen` only, connecting anywhere
-/// - process: tmux and test only
+/// - process: tmux, test, git and rmdir only
 /// - runtime: spawning children, of the built-in packages ntwk-node, agent-core and agent-runner
 pub fn start(home: &Path, keys: &Path, listen: Vec<String>) -> Result<Runtime, String> {
     for p in [home.to_path_buf(), home.join("node"), keys.to_path_buf()] {

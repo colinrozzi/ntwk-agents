@@ -79,9 +79,26 @@ struct Agent {
     session: String,
     stop: bool,
     why: Option<String>,
+    repos: String,
+    base: String,
+    workspace: String,
+    branch: String,
+    /// clean events asked for (and whether the last was forced), and cleaned events since
+    clean_asked: u32,
+    clean_force: bool,
+    clean_done: u32,
+    clean_why: String,
 }
 
 impl Agent {
+    fn clean(&self) -> String {
+        if self.clean_asked > self.clean_done {
+            if self.clean_force { "asked force".to_string() } else { "asked".to_string() }
+        } else {
+            self.clean_why.clone()
+        }
+    }
+
     fn status(&self) -> &str {
         if self.why.is_some() {
             "ended"
@@ -195,10 +212,20 @@ impl Machine {
             "agent" if genesis => {
                 self.here = true;
                 self.kind = "agent".to_string();
-                self.agent = Agent { name: f("name"), author: e.author.clone(), runner: f("runner"), run: f("run"), dir: f("dir"), prompt: e.rest.clone(), ..Agent::default() };
+                self.agent = Agent { name: f("name"), author: e.author.clone(), runner: f("runner"), run: f("run"), dir: f("dir"), prompt: e.rest.clone(), repos: f("repos"), base: f("base"), ..Agent::default() };
             }
             "running" if self.kind == "agent" && e.author == self.agent.runner && self.agent.why.is_none() => {
                 self.agent.session = f("session");
+                self.agent.workspace = f("workspace");
+                self.agent.branch = f("branch");
+            }
+            "clean" if self.kind == "agent" && e.author == self.agent.author => {
+                self.agent.clean_asked += 1;
+                self.agent.clean_force = f("force") == "yes";
+            }
+            "cleaned" if self.kind == "agent" && e.author == self.agent.runner && self.agent.clean_done < self.agent.clean_asked => {
+                self.agent.clean_done += 1;
+                self.agent.clean_why = f("why");
             }
             "stop" if self.kind == "agent" && e.author == self.agent.author => self.agent.stop = true,
             "ended" if self.kind == "agent" && e.author == self.agent.runner && self.agent.why.is_none() => {
@@ -348,6 +375,12 @@ fn agent_value(m: &Machine) -> Value {
             ("status", s(a.status())),
             ("session", s(&a.session)),
             ("why", s(a.why.as_deref().unwrap_or(""))),
+            ("repos", s(&a.repos)),
+            ("base", s(&a.base)),
+            ("workspace", s(&a.workspace)),
+            ("branch", s(&a.branch)),
+            ("clean", s(&a.clean())),
+            ("cleans", Value::U32(a.clean_asked)),
         ],
     )
 }
@@ -363,18 +396,17 @@ fn heads(agent: &str, what: &str) -> Result<Vec<String>, String> {
     STATE.with(|st| {
         let m = st.machines.get(agent).filter(|m| m.kind == "agent").ok_or("no such agent")?;
         let a = &m.agent;
-        if a.why.is_some() {
-            return Err("it has ended".to_string());
+        let by_author = what == "stop" || what == "clean";
+        match what {
+            "clean" if a.why.is_none() => return Err("it hasn't ended: stop it first".to_string()),
+            "clean" if a.repos.is_empty() => return Err("it has no workspace".to_string()),
+            "clean" | "cleaned" => {}
+            _ if a.why.is_some() => return Err("it has ended".to_string()),
+            _ => {}
         }
-        let allowed = match what {
-            "stop" => a.author == st.me,
-            _ => !st.runner.is_empty() && a.runner == st.runner,
-        };
+        let allowed = if by_author { a.author == st.me } else { !st.runner.is_empty() && a.runner == st.runner };
         if !allowed {
-            return Err(match what {
-                "stop" => "you didn't start it".to_string(),
-                _ => "it isn't this runner's".to_string(),
-            });
+            return Err(if by_author { "you didn't start it".to_string() } else { "it isn't this runner's".to_string() });
         }
         Ok(m.heads.iter().take(MAX_PARENTS).cloned().collect())
     })
@@ -426,7 +458,7 @@ fn runners() -> Value {
 }
 
 #[export(name = "ntwk:agents/rules.start")]
-fn start(name: String, runner: String, run: String, dir: String, prompt: String) -> Value {
+fn start(name: String, runner: String, run: String, dir: String, prompt: String, repos: Vec<String>, base: String) -> Value {
     string((|| {
         set_up()?;
         let name = one_line("a name", &name)?;
@@ -439,14 +471,31 @@ fn start(name: String, runner: String, run: String, dir: String, prompt: String)
         if run != "claude-code" && run != "command" {
             return Err("an agent runs as claude-code or command".to_string());
         }
-        let dir = one_line("a directory", &dir)?;
-        if !dir.starts_with('/') {
-            return Err("the directory is a full path".to_string());
-        }
+        // with repos, the runner makes its directory: the workspace
+        let mut workspace = String::new();
+        let dir = if repos.is_empty() {
+            let dir = one_line("a directory", &dir)?;
+            if !dir.starts_with('/') {
+                return Err("the directory is a full path".to_string());
+            }
+            dir
+        } else {
+            for r in &repos {
+                if !r.starts_with('/') || r.contains(char::is_whitespace) || r.len() > 1024 {
+                    return Err(format!("a repo is a full path, without spaces: {}", r));
+                }
+            }
+            let base = if base.trim().is_empty() { "HEAD".to_string() } else { one_line("a base", &base)? };
+            if base.contains(char::is_whitespace) || base.starts_with('-') {
+                return Err("a base is one word: a branch, tag or commit".to_string());
+            }
+            workspace = format!("repos {}\nbase {}\n", repos.join(" "), base);
+            String::new()
+        };
         if run == "command" && prompt.trim().is_empty() {
             return Err("a command agent needs its command".to_string());
         }
-        publish(KEY, None, Vec::new(), format!("kind agent\nname {}\nrunner {}\nrun {}\ndir {}\nnonce {:016x}\n\n{}", name, runner, run, dir, random_u64(), prompt))
+        publish(KEY, None, Vec::new(), format!("kind agent\nname {}\nrunner {}\nrun {}\ndir {}\n{}nonce {:016x}\n\n{}", name, runner, run, dir, workspace, random_u64(), prompt))
     })())
 }
 
@@ -455,6 +504,23 @@ fn stop(agent: String) -> Value {
     string((|| {
         let parents = heads(&agent, "stop")?;
         publish(KEY, Some(&agent), parents, "kind stop\n".to_string())
+    })())
+}
+
+#[export(name = "ntwk:agents/rules.clean")]
+fn clean(agent: String, force: bool) -> Value {
+    string((|| {
+        let parents = heads(&agent, "clean")?;
+        publish(KEY, Some(&agent), parents, format!("kind clean\nforce {}\n", if force { "yes" } else { "no" }))
+    })())
+}
+
+#[export(name = "ntwk:agents/rules.cleaned")]
+fn cleaned(agent: String, why: String) -> Value {
+    string((|| {
+        let why = one_line("what became of it", &why)?;
+        let parents = heads(&agent, "cleaned")?;
+        publish(RUNNER_KEY, Some(&agent), parents, format!("kind cleaned\nwhy {}\n", why))
     })())
 }
 
@@ -479,11 +545,15 @@ fn announce(name: String) -> Value {
 }
 
 #[export(name = "ntwk:agents/rules.running")]
-fn running(agent: String, session: String) -> Value {
+fn running(agent: String, session: String, workspace: String, branch: String) -> Value {
     string((|| {
         let session = one_line("a session", &session)?;
+        let mut body = format!("kind running\nsession {}\n", session);
+        if !workspace.is_empty() {
+            body.push_str(&format!("workspace {}\nbranch {}\n", one_line("a workspace", &workspace)?, one_line("a branch", &branch)?));
+        }
         let parents = heads(&agent, "running")?;
-        publish(RUNNER_KEY, Some(&agent), parents, format!("kind running\nsession {}\n", session))
+        publish(RUNNER_KEY, Some(&agent), parents, body)
     })())
 }
 

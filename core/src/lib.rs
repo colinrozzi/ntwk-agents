@@ -53,13 +53,17 @@ fn rules_agents() -> Value;
 #[import(module = "ntwk:agents/rules", name = "runners")]
 fn rules_runners() -> Value;
 #[import(module = "ntwk:agents/rules", name = "start")]
-fn rules_start(name: String, runner: String, run: String, dir: String, prompt: String) -> Result<String, String>;
+fn rules_start(name: String, runner: String, run: String, dir: String, prompt: String, repos: Vec<String>, base: String) -> Result<String, String>;
+#[import(module = "ntwk:agents/rules", name = "clean")]
+fn rules_clean(agent: String, force: bool) -> Result<String, String>;
+#[import(module = "ntwk:agents/rules", name = "cleaned")]
+fn rules_cleaned(agent: String, why: String) -> Result<String, String>;
 #[import(module = "ntwk:agents/rules", name = "stop")]
 fn rules_stop(agent: String) -> Result<String, String>;
 #[import(module = "ntwk:agents/rules", name = "announce")]
 fn rules_announce(name: String) -> Result<String, String>;
 #[import(module = "ntwk:agents/rules", name = "running")]
-fn rules_running(agent: String, session: String) -> Result<String, String>;
+fn rules_running(agent: String, session: String, workspace: String, branch: String) -> Result<String, String>;
 #[import(module = "ntwk:agents/rules", name = "ended")]
 fn rules_ended(agent: String, why: String) -> Result<String, String>;
 #[import(module = "ntwk:agents/rules", name = "noted")]
@@ -223,8 +227,18 @@ fn runners() -> Value {
 }
 
 #[export(name = "ntwk:agents/core.start")]
-fn start(name: String, runner: String, run: String, dir: String, prompt: String) -> Value {
-    string(ready().and_then(|_| rules_start(name, runner, run, dir, prompt)))
+fn start(name: String, runner: String, run: String, dir: String, prompt: String, repos: Vec<String>, base: String) -> Value {
+    string(ready().and_then(|_| rules_start(name, runner, run, dir, prompt, repos, base)))
+}
+
+#[export(name = "ntwk:agents/core.clean")]
+fn clean(agent: String, force: bool) -> Value {
+    string(ready().and_then(|_| rules_clean(agent, force)))
+}
+
+#[export(name = "ntwk:agents/core.cleaned")]
+fn cleaned(agent: String, why: String) -> Value {
+    string(ready().and_then(|_| rules_cleaned(agent, why)))
 }
 
 #[export(name = "ntwk:agents/core.stop")]
@@ -238,8 +252,8 @@ fn announce(name: String) -> Value {
 }
 
 #[export(name = "ntwk:agents/core.running")]
-fn running(agent: String, session: String) -> Value {
-    string(ready().and_then(|_| rules_running(agent, session)))
+fn running(agent: String, session: String, workspace: String, branch: String) -> Value {
+    string(ready().and_then(|_| rules_running(agent, session, workspace, branch)))
 }
 
 #[export(name = "ntwk:agents/core.ended")]

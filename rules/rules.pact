@@ -8,13 +8,20 @@
 //
 // and an agent's, whose events are (each by whom):
 //
-//   kind agent\nname <name>\nrunner <key>\nrun <kind>\ndir <dir>\nnonce <n>\n\n<prompt>
+//   kind agent\nname <name>\nrunner <key>\nrun <kind>\ndir <dir>\n[repos <repo> ...\nbase <ref>\n]nonce <n>\n\n<prompt>
 //                                               the genesis, by you: start an agent. <kind> is
 //                                               claude-code (the prompt is its first message)
-//                                               or command (the prompt is the command line)
-//   kind running\nsession <session>\n           by its runner: it's running; attach to <session>
+//                                               or command (the prompt is the command line).
+//                                               With repos (full paths), it works in a
+//                                               workspace of its own: a worktree of each, from
+//                                               <ref>, on a branch of its own; else in <dir>
+//   kind running\nsession <session>\n[workspace <dir>\nbranch <branch>\n]
+//                                               by its runner: it's running; attach to <session>
 //   kind stop\n                                 by whoever started it: stop it
 //   kind ended\nwhy <why>\n                     by its runner: it ended, and why
+//   kind clean\nforce <yes|no>\n                by whoever started it: remove its workspace
+//                                               (unless forced, only if no work would be lost)
+//   kind cleaned\nwhy <why>\n                   by its runner: removed (why: done), or kept
 //
 // An event by anyone else is ignored. Each new event's parents are the machine's heads, and
 // events are applied in the order every node agrees on: by depth, then id. An agent's status
@@ -40,6 +47,16 @@ record agent {
     session: string,
     // why it ended
     why: string,
+    // with a workspace: its repos (full paths, space between), and where its worktrees start
+    repos: string,
+    base: string,
+    // once running: the workspace, and its branch
+    workspace: string,
+    branch: string,
+    // its workspace's removal: "", asked, asked force, done, or kept: <why>
+    clean: string,
+    // how many times its removal has been asked for
+    cleans: u32,
 }
 
 record runner {
@@ -126,13 +143,16 @@ exports {
     ntwk:agents/rules.agents: func() -> list<agent>,
     ntwk:agents/rules.runners: func() -> list<runner>,
     // start an agent: answers its id
-    ntwk:agents/rules.start: func(name: string, runner: string, run: string, dir: string, prompt: string) -> result<string, string>,
+    ntwk:agents/rules.start: func(name: string, runner: string, run: string, dir: string, prompt: string, repos: list<string>, base: string) -> result<string, string>,
     ntwk:agents/rules.stop: func(agent: string) -> result<string, string>,
+    // remove an ended agent's workspace
+    ntwk:agents/rules.clean: func(agent: string, force: bool) -> result<string, string>,
     // as a runner (with the key ntwk-runner): say who I am (answers my runner key), and what
     // became of an agent
     ntwk:agents/rules.announce: func(name: string) -> result<string, string>,
-    ntwk:agents/rules.running: func(agent: string, session: string) -> result<string, string>,
+    ntwk:agents/rules.running: func(agent: string, session: string, workspace: string, branch: string) -> result<string, string>,
     ntwk:agents/rules.ended: func(agent: string, why: string) -> result<string, string>,
+    ntwk:agents/rules.cleaned: func(agent: string, why: string) -> result<string, string>,
     // a watch notification arrived
     ntwk:agents/rules.noted: func(message: list<u8>) -> noted,
 

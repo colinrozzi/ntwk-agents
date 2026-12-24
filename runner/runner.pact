@@ -1,11 +1,15 @@
 // The runner: runs the agents that name it, each in a tmux session, and says what became of
 // them. An actor beside its app's agent core (which it calls, and which writes for it with the
-// key ntwk-runner); its grant is tmux and test (to see that a directory is there), nothing else.
+// key ntwk-runner); its grant is tmux, test (to see that a directory is there), git (for
+// workspaces: a worktree of each of an agent's repos) and rmdir, nothing else.
 //
 // Each tick it reconciles the agents that name it with its tmux sessions:
-//   starting  → check the directory, start it (remain-on-exit on, so its end is kept), `running`
+//   starting  → make its workspace (if it has repos), check its directory, start it
+//               (remain-on-exit on, so its end is kept), `running`
 //   running   → its pane exited: `ended` with the status, and the session closed; gone: `ended`
 //   stopping  → kill its session, `ended`
+//   ended, asked to clean → remove its workspace, unless that would lose work (uncommitted
+//               changes, or commits on no other branch and no remote) and it wasn't forced
 // so a runner started again picks up where the last one was.
 
 record spawn-spec {
@@ -47,9 +51,9 @@ imports {
 
 exports {
     theater:simple/actor.init: func(config: value) -> result<_, string>,
-    // once: the core, what this runner is called, and the tmux socket ("" for tmux's own).
-    // Answers its runner key
-    ntwk:agents/runner.setup: func(core: string, name: string, socket: string) -> result<string, string>,
+    // once: the core, what this runner is called, the tmux socket ("" for tmux's own), and
+    // where workspaces go ("" for beside an agent's first repo, in .agents). Answers its key
+    ntwk:agents/runner.setup: func(core: string, name: string, socket: string, workspaces: string) -> result<string, string>,
     ntwk:agents/runner.tick: func() -> result<_, string>,
 
     theater:simple/process-client.on-output: func(process-id: string, stream: string, data: list<u8>) -> result<_, string>,

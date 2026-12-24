@@ -55,6 +55,7 @@ struct State {
     /// the runner's name: "" for none
     runner_name: String,
     socket: String,
+    workspaces: String,
     node: String,
     core: String,
     runner: String,
@@ -153,13 +154,13 @@ fn start_core() -> Result<String, String> {
 }
 
 fn start_runner() -> Result<(), String> {
-    let (core, name, socket) = STATE.with(|st| (st.core.clone(), st.runner_name.clone(), st.socket.clone()));
+    let (core, name, socket, workspaces) = STATE.with(|st| (st.core.clone(), st.runner_name.clone(), st.socket.clone(), st.workspaces.clone()));
     if name.is_empty() {
         return Ok(());
     }
     let id = spawn(RUNNER_MANIFEST.to_string())?;
     STATE.with_mut(|st| st.runner = id.clone());
-    call(&id, "ntwk:agents/runner.setup", vec![s(&core), s(&name), s(&socket)]).map(|_| ())
+    call(&id, "ntwk:agents/runner.setup", vec![s(&core), s(&name), s(&socket), s(&workspaces)]).map(|_| ())
 }
 
 /// Stop a child this actor is about to replace
@@ -203,9 +204,9 @@ fn init(_config: Value) -> Value {
 }
 
 #[export(name = "ntwk:agents/app.setup")]
-fn setup(home: String, sync: String, runner: String, socket: String) -> Value {
+fn setup(home: String, sync: String, runner: String, socket: String, workspaces: String) -> Value {
     let r = (|| {
-        STATE.set(State { home, sync, runner_name: runner, socket, node: String::new(), core: String::new(), runner: String::new(), stopping: Vec::new(), restarts: 0 });
+        STATE.set(State { home, sync, runner_name: runner, socket, workspaces, node: String::new(), core: String::new(), runner: String::new(), stopping: Vec::new(), restarts: 0 });
         start_node()?;
         start_core()?;
         start_runner()?;

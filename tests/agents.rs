@@ -14,11 +14,22 @@ struct Pair {
     key: String,
     socket: String,
     _homes: (tempfile::TempDir, tempfile::TempDir),
+    _server: Server,
 }
 
-impl Drop for Pair {
+/// A tmux server of the test's own: gone, with its socket file, however the test ends
+struct Server(String);
+
+impl Drop for Server {
     fn drop(&mut self) {
-        let _ = std::process::Command::new("tmux").args(["-L", &self.socket, "kill-server"]).output();
+        let path = std::process::Command::new("tmux").args(["-L", &self.0, "display-message", "-p", "#{socket_path}"]).output();
+        let _ = std::process::Command::new("tmux").args(["-L", &self.0, "kill-server"]).output();
+        if let Ok(out) = path {
+            let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if path.ends_with(&self.0) {
+                let _ = std::fs::remove_file(path);
+            }
+        }
     }
 }
 
@@ -28,13 +39,19 @@ fn opts(home: &Path, keys: &Path, runner: Option<RunnerOptions>) -> Options {
 
 /// A front end and a runner of mine (one key folder), connected
 async fn pair(keys: &Path, test: &str) -> Pair {
+    pair_in(keys, test, None).await
+}
+
+/// The same, its runner putting workspaces in `workspaces`
+async fn pair_in(keys: &Path, test: &str, workspaces: Option<&Path>) -> Pair {
     let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let socket = format!("ntwk-agents-test-{}-{test}", std::process::id());
     // a server with someone else's session on it already, like yours: tmux answers some questions
     // about a missing session differently once a server is running
+    let server = Server(socket.clone());
     let decoy = std::process::Command::new("tmux").args(["-L", &socket, "new-session", "-d", "-s", "decoy", "sleep", "600"]).status().unwrap();
     assert!(decoy.success());
-    let runner = App::run(opts(b.path(), keys, Some(RunnerOptions { name: "test".into(), socket: Some(socket.clone()) }))).await.unwrap();
+    let runner = App::run(opts(b.path(), keys, Some(RunnerOptions { name: "test".into(), socket: Some(socket.clone()), workspaces: workspaces.map(Path::to_path_buf) }))).await.unwrap();
     let front = App::run(opts(a.path(), keys, None)).await.unwrap();
     front.add_peer(runner.listen()).await.unwrap();
     // the runner's announcement arrives at the front end
@@ -47,7 +64,7 @@ async fn pair(keys: &Path, test: &str) -> Pair {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert!(!key.is_empty(), "the runner showed up at the front end");
-    Pair { front, runner, key, socket, _homes: (a, b) }
+    Pair { front, runner, key, socket, _homes: (a, b), _server: server }
 }
 
 /// Wait until the front end sees the agent in this status
@@ -123,4 +140,140 @@ async fn only_whoever_started_an_agent_stops_it_and_only_its_runner_reports() {
     assert!(r.is_err(), "{r:?}");
     p.front.stop(&id).await.unwrap();
     assert_eq!(until(&p.front, &id, "ended").await.why, "stopped");
+}
+
+// ── workspaces ──────────────────────────────────────────────────────────────
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(["-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "init.defaultBranch=main", "-C"])
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// Two repos side by side, each with a commit: `<parent>/one` and `<parent>/two`
+fn repos(parent: &Path) -> Vec<String> {
+    ["one", "two"]
+        .iter()
+        .map(|n| {
+            let r = parent.join(n);
+            std::fs::create_dir(&r).unwrap();
+            git(&r, &["init", "-q"]);
+            std::fs::write(r.join(format!("{n}.txt")), n).unwrap();
+            git(&r, &["add", "."]);
+            git(&r, &["commit", "-qm", "first"]);
+            r.canonicalize().unwrap().to_string_lossy().into_owned()
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agent_works_in_a_workspace_of_its_own_beside_its_other_repos() {
+    let keys = tempfile::tempdir().unwrap();
+    let (work, spaces) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let spaces_dir = spaces.path().canonicalize().unwrap();
+    let p = pair_in(keys.path(), "ws", Some(&spaces_dir)).await;
+    let rs = repos(work.path());
+
+    // it starts in the first repo's worktree, and the second is beside it, as ../two
+    let id = p.front.start_in("seer", &p.key, "command", &rs, "", "test -f ../two/two.txt").await.unwrap();
+    let a = until(&p.front, &id, "ended").await;
+    assert_eq!(a.why, "exited 0", "{a:?}");
+    assert_eq!(a.workspace, spaces_dir.join(&a.session).to_string_lossy());
+    assert_eq!(a.branch, format!("agent/{}", a.session));
+    let ws = Path::new(&a.workspace);
+    for (r, n) in rs.iter().zip(["one", "two"]) {
+        assert_eq!(git(&ws.join(n), &["branch", "--show-current"]), a.branch, "its worktree of {n} is on its branch");
+        assert_eq!(git(Path::new(r), &["branch", "--show-current"]), "main", "the repo itself is left alone");
+    }
+
+    // the workspace outlives it, until it's cleaned
+    p.front.clean(&id, false).await.unwrap();
+    let a = until_clean(&p.front, &id).await;
+    assert_eq!(a.clean, "done");
+    assert!(!ws.exists(), "its workspace is gone");
+    for r in &rs {
+        assert_eq!(git(Path::new(r), &["branch", "--list", &a.branch]), "", "and its branch");
+        assert_eq!(git(Path::new(r), &["worktree", "list"]).lines().count(), 1, "and its worktree");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_workspace_with_work_in_it_is_kept_unless_forced() {
+    let keys = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let p = pair_in(keys.path(), "keep", None).await;
+    let rs = repos(work.path());
+
+    // with no place for workspaces given, they go beside the first repo, in .agents
+    let id = p.front.start_in("maker", &p.key, "command", &rs, "", "touch made.txt").await.unwrap();
+    let a = until(&p.front, &id, "ended").await;
+    assert_eq!(a.why, "exited 0");
+    let root = work.path().canonicalize().unwrap().join(".agents");
+    assert_eq!(Path::new(&a.workspace), root.join(&a.session));
+    let one = Path::new(&a.workspace).join("one");
+
+    // it can't be cleaned while it's running, and only once asked for
+    p.front.clean(&id, false).await.unwrap();
+    let a = until_clean(&p.front, &id).await;
+    assert_eq!(a.clean, "kept: uncommitted changes in one (/clean force removes it anyway)");
+    assert!(one.join("made.txt").exists());
+
+    // committed, but on no other branch and no remote: still kept
+    git(&one, &["add", "."]);
+    git(&one, &["commit", "-qm", "made"]);
+    p.front.clean(&id, false).await.unwrap();
+    let a = until_clean(&p.front, &id).await;
+    assert_eq!(a.clean, "kept: 1 commit in one on no remote (/clean force removes it anyway)");
+
+    // once main has it, nothing would be lost
+    git(Path::new(&rs[0]), &["merge", "-q", "--ff-only", &a.branch]);
+    p.front.clean(&id, false).await.unwrap();
+    assert_eq!(until_clean(&p.front, &id).await.clean, "done");
+
+    // and forced, it goes whatever is in it
+    let id = p.front.start_in("dirty", &p.key, "command", &rs, "", "touch mess.txt").await.unwrap();
+    until(&p.front, &id, "ended").await;
+    p.front.clean(&id, true).await.unwrap();
+    let a = until_clean(&p.front, &id).await;
+    assert_eq!(a.clean, "done");
+    assert!(!Path::new(&a.workspace).exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_workspace_from_a_base_that_isnt_there_is_refused() {
+    let keys = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let p = pair_in(keys.path(), "base", None).await;
+    let rs = repos(work.path());
+    let id = p.front.start_in("lost", &p.key, "command", &rs, "no-such-branch", "sleep 300").await.unwrap();
+    let a = until(&p.front, &id, "ended").await;
+    assert!(a.why.starts_with("couldn't make its workspace: one: "), "{}", a.why);
+    assert!(!tmux_has(&p.socket, "lost-"), "nothing started");
+
+    // and cleaning is for ended agents only
+    let id = p.front.start_in("busy", &p.key, "command", &rs, "main", "sleep 300").await.unwrap();
+    until(&p.front, &id, "running").await;
+    assert!(p.front.clean(&id, false).await.is_err(), "it's still running");
+    p.front.stop(&id).await.unwrap();
+    until(&p.front, &id, "ended").await;
+}
+
+/// Wait until the agent's workspace has been cleaned, or kept
+async fn until_clean(app: &App, id: &str) -> Agent {
+    let mut last = None;
+    for _ in 0..200 {
+        if let Some(a) = app.agents().await.unwrap().into_iter().find(|a| a.id == id) {
+            if a.clean == "done" || a.clean.starts_with("kept") {
+                return a;
+            }
+            last = Some(a);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("{id}: never cleaned; last {last:?}");
 }
