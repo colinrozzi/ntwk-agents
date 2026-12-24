@@ -7,6 +7,16 @@ Status: a first version. Agents run as local processes in tmux, on runners of yo
 
 ## Using it
 
+It builds against ntwk and Theater, checked out beside it, and needs nix:
+
+```sh
+git clone https://github.com/colinrozzi/theater
+git clone https://github.com/colinrozzi/ntwk
+git clone https://github.com/colinrozzi/ntwk-agents
+(cd ntwk && ./build.sh)             # ntwk's packages, which the agent core is composed with
+cd ntwk-agents
+```
+
 ```sh
 ./build.sh                          # needs nix; ../ntwk (built) and ../theater beside this repo
 target/release/ntwk-agents runner   # on a machine to run agents: leave it running
@@ -97,8 +107,12 @@ workspace (its work is on that branch); `/clean` removes the worktrees, the bran
 and the runner keeps it instead, saying why, if that would lose work: uncommitted changes, or
 commits that no other branch and no remote has. `/clean ... force` removes it anyway.
 
-Each worktree builds into its own `target/`, so an agent's first build is a full one. Claude Code's
-folder trust covers subfolders, so trusting `~/work` covers every workspace there. Workspaces
+Each worktree builds into its own `target/`, so an agent's first build is a full one. Claude Code
+asks whether you trust each new workspace: a worktree is a repository of its own, so trusting
+`~/work` doesn't cover it (`/ls` shows the agent waiting for you until you answer). A repo the agent
+only builds against needs its files beside the worktree: a worktree of it, or a link to your
+checkout (remove links before `/clean`, which only removes the workspace folder once it's empty).
+Workspaces
 separate files only: agents still share your home, `~/.claude`, the network and your git
 credentials.
 
