@@ -5,23 +5,39 @@
 //!                                         run the agents started on this runner, in tmux; their
 //!                                         workspaces go in <dir>, else beside their repos, in .agents
 //!   ntwk-agents                           start, list and stop agents, in this terminal
+//!   ntwk-agents <command> ...             do one thing, and exit once a runner has (oneshot.rs)
 //!
-//! Each keeps its node in `$NTWK_AGENTS_HOME`, or `~/.local/share/ntwk-agents/<runner|cli>`, and
-//! signs with your key (`$NTWK_KEYS`, or `~/.local/share/ntwk/keys`); a runner writes what became
-//! of its agents with its own key there, `ntwk-runner`. The cores on this machine list themselves
-//! in `$NTWK_PEERS/agents` and find each other there, and as they hold the same key they sync
-//! every agent: one started here shows up at the runner, and its status back here.
+//! Each keeps its node in `$NTWK_AGENTS_HOME`, or `~/.local/share/ntwk-agents/<runner|cli>`. A home
+//! is one process's at a time (it's locked), so each command, and a second terminal, takes a free
+//! one in `spare/` there. Each signs with your key (`$NTWK_KEYS`, or `~/.local/share/ntwk/keys`);
+//! a runner writes what became of its agents with its own key there, `ntwk-runner`. The cores on
+//! this machine list themselves in `$NTWK_PEERS/agents` and find each other there, and as they hold
+//! the same key they sync every agent: one started here shows up at the runner, and its status back
+//! here.
+
+mod oneshot;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use ntwk_agents::{Agent, App, Options, RunnerOptions};
+use ntwk_agents::{Agent, App, Options, Runner, RunnerOptions};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 const USAGE: &str = "usage: ntwk-agents runner [--name <name>] [--workspaces <dir>]
-       ntwk-agents";
+       ntwk-agents                         the terminal
+       ntwk-agents <command> [options]     one command, waiting until a runner has done it:
+         runners [--json]
+         ls [--json]
+         start [--runner <runner>] <name> <dir> [prompt...]
+         run [--runner <runner>] <name> <dir> <command...>
+         work [--runner <runner>] <name> <repo>[,<repo>...][@<base>] [prompt...]
+         stop <name>
+         clean <name> [force]
+       each with [--timeout <seconds>] (60). Options go before a prompt or command. <name> may
+       also be an agent's session, or the start of its id. Exits 0 when done, 1 if it failed,
+       2 if it was asked wrongly, 124 if it timed out";
 
 fn home(front: &str) -> PathBuf {
     if let Some(h) = std::env::var_os("NTWK_AGENTS_HOME") {
@@ -29,6 +45,14 @@ fn home(front: &str) -> PathBuf {
     }
     let base = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
     base.join(".local/share/ntwk-agents").join(front)
+}
+
+/// Where the homes are for front ends that find theirs in use, and for one-shot commands
+fn spares() -> PathBuf {
+    match std::env::var_os("NTWK_AGENTS_HOME") {
+        Some(h) => PathBuf::from(h).join("spare"),
+        None => home("spare"),
+    }
 }
 
 /// This machine's short name
@@ -52,6 +76,7 @@ async fn main() -> ExitCode {
             Ok((name, workspaces)) => runner(name, workspaces).await,
             Err(e) => Err(e),
         },
+        [command, rest @ ..] if oneshot::COMMANDS.contains(command) => return oneshot::main(command, rest).await,
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::FAILURE;
@@ -130,7 +155,7 @@ async fn cli() -> Result<(), String> {
 }
 
 async fn run_cli() -> Result<App, String> {
-    App::run(Options::new(home("cli"), ntwk_syncer::free_address()?)).await
+    App::run_spare(Options::new(home("cli"), ntwk_syncer::free_address()?), true, &spares(), true).await
 }
 
 fn attach(a: &Agent) -> String {
@@ -176,11 +201,39 @@ fn runner_args(args: &[&str]) -> Result<(String, Option<PathBuf>), String> {
     Ok((name, workspaces))
 }
 
-/// A directory as the runner should get it: a full path
+/// A directory as the runner should get it: a full path (`~/` too: a shell expands only the first
+/// of `~/one,~/two`)
 fn full(dir: &str) -> Result<String, String> {
-    let p = PathBuf::from(dir);
+    let p = match (dir.strip_prefix("~/"), std::env::var_os("HOME")) {
+        (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
+        _ => PathBuf::from(dir),
+    };
     let p = if p.is_absolute() { p } else { std::env::current_dir().map_err(|e| e.to_string())?.join(p) };
     Ok(std::fs::canonicalize(&p).unwrap_or(p).to_string_lossy().into_owned())
+}
+
+/// `/work`'s repos (full paths) and base: `<repo>[,<repo>...][@<base>]`
+fn repos_and_base(spec: &str) -> Result<(Vec<String>, &str), String> {
+    let (repos, base) = spec.split_once('@').unwrap_or((spec, ""));
+    Ok((repos.split(',').filter(|r| !r.is_empty()).map(full).collect::<Result<Vec<_>, _>>()?, base))
+}
+
+/// The key of the runner of this name (or whose key starts so); with none asked for, the only one
+fn pick_runner(runners: &[Runner], name: Option<&str>) -> Result<String, String> {
+    let named: Vec<&Runner> = match name {
+        Some(n) if runners.iter().any(|r| r.name == n) => runners.iter().filter(|r| r.name == n).collect(),
+        Some(n) => runners.iter().filter(|r| !n.is_empty() && r.key.starts_with(n)).collect(),
+        None => runners.iter().collect(),
+    };
+    // a runner that was renamed is there under each name, with one key
+    let keys: std::collections::BTreeSet<&str> = named.iter().map(|r| r.key.as_str()).collect();
+    match (keys.len(), name) {
+        (1, _) => Ok(named[0].key.clone()),
+        (0, Some(n)) => Err(format!("no runner {n}")),
+        (0, None) => Err("no runner yet: start one with `ntwk-agents runner`".to_string()),
+        (_, Some(n)) => Err(format!("more than one runner {n}: name it by its key")),
+        (_, None) => Err("more than one runner".to_string()),
+    }
 }
 
 impl Cli {
@@ -207,15 +260,7 @@ impl Cli {
     }
 
     async fn runner(&self) -> Result<String, String> {
-        let runners = self.app.runners().await?;
-        if let Some(name) = &self.runner {
-            return runners.iter().find(|r| &r.name == name || r.key.starts_with(name.as_str())).map(|r| r.key.clone()).ok_or_else(|| format!("no runner {name}: /runners"));
-        }
-        match runners.as_slice() {
-            [r] => Ok(r.key.clone()),
-            [] => Err("no runner yet: start one with `ntwk-agents runner`".to_string()),
-            _ => Err("more than one runner: /use <runner> to pick".to_string()),
-        }
+        pick_runner(&self.app.runners().await?, self.runner.as_deref()).map_err(|e| format!("{e} (/runners lists them, /use <runner> picks one)"))
     }
 
     /// Do a line; answers whether to quit
@@ -257,8 +302,7 @@ impl Cli {
                 if name.is_empty() || spec.is_empty() {
                     return Err("/work <name> <repo>[,<repo>...][@<base>] [prompt...]".to_string());
                 }
-                let (repos, base) = spec.split_once('@').unwrap_or((spec, ""));
-                let repos = repos.split(',').filter(|r| !r.is_empty()).map(full).collect::<Result<Vec<_>, _>>()?;
+                let (repos, base) = repos_and_base(spec)?;
                 let runner = self.runner().await?;
                 self.app.start_in(name, &runner, "claude-code", &repos, base, prompt).await?;
                 println!("  starting {name}, in a workspace of {}", repos.join(", "));

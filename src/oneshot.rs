@@ -1,0 +1,288 @@
+//! One-shot commands, for scripts and other agents: `ntwk-agents ls`, `start`, `stop`, ...
+//!
+//! Each starts an app of its own, in a home no other process is using, unlisted and without its
+//! actors' logs; catches up with the cores on this machine; does the one thing; and waits until the
+//! runner has acted on it. stdout is the answer (a table or JSON, an attach line, why it ended),
+//! stderr is everything else.
+
+use std::cell::RefCell;
+use std::process::ExitCode;
+use std::time::Duration;
+
+use ntwk_agents::{Agent, App, Options, UNLISTED};
+
+use crate::{attach, describe, full, home, pick_runner, repos_and_base, spares, where_, USAGE};
+
+pub const COMMANDS: [&str; 7] = ["runners", "ls", "start", "run", "work", "stop", "clean"];
+
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Asked wrongly, and timed out (as timeout(1) says it)
+const MISUSED: u8 = 2;
+const TIMED_OUT: u8 = 124;
+
+/// How often the app is asked again while waiting
+const POLL: Duration = Duration::from_millis(100);
+
+#[derive(Debug, PartialEq)]
+struct Args {
+    runner: Option<String>,
+    json: bool,
+    timeout: Duration,
+    /// the command's arguments; for start, run and work the third on is the prompt or command
+    words: Vec<String>,
+}
+
+/// Options come before a prompt or command, which is taken as it is: `run x . cargo test --json`
+/// is cargo's --json. `--` ends them, for a prompt that starts with one
+fn parse(command: &str, args: &[&str]) -> Result<Args, String> {
+    let starts = matches!(command, "start" | "run" | "work");
+    let mut a = Args { runner: None, json: false, timeout: DEFAULT_TIMEOUT, words: Vec::new() };
+    let mut it = args.iter();
+    let mut options = true;
+    while let Some(&arg) = it.next() {
+        if !options || !arg.starts_with("--") {
+            a.words.push(arg.to_string());
+            options &= !(starts && a.words.len() > 2);
+            continue;
+        }
+        let mut value = || it.next().map(|v| v.to_string()).ok_or(format!("{arg} wants a value"));
+        match arg {
+            "--" => options = false,
+            "--json" if matches!(command, "runners" | "ls") => a.json = true,
+            "--runner" if starts => a.runner = Some(value()?),
+            "--timeout" => {
+                let v = value()?;
+                a.timeout = v.parse().ok().filter(|n| *n > 0).map(Duration::from_secs).ok_or(format!("--timeout is a number of seconds, not {v}"))?;
+            }
+            _ => return Err(format!("{command} has no option {arg}")),
+        }
+    }
+    let n = a.words.len();
+    let right = match command {
+        "runners" | "ls" => n == 0,
+        "start" | "work" => n >= 2,
+        "run" => n >= 3,
+        "stop" => n == 1,
+        _ => n == 1 || (n == 2 && a.words[1] == "force"),
+    };
+    if !right {
+        return Err(format!("{command}: wrong arguments"));
+    }
+    // the runner splits a command on spaces, with no shell: say so rather than run something else
+    if command == "run" && n > 3 && a.words[2..].iter().any(|w| w.is_empty() || w.contains(char::is_whitespace)) {
+        return Err("run: a command is split on spaces, so an argument can't hold one: put it in a script".to_string());
+    }
+    Ok(a)
+}
+
+pub async fn main(command: &str, args: &[&str]) -> ExitCode {
+    let args = match parse(command, args) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("ntwk-agents: {e}\n{USAGE}");
+            return ExitCode::from(MISUSED);
+        }
+    };
+    let waiting = RefCell::new("starting up".to_string());
+    match tokio::time::timeout(args.timeout, run(command, &args, &waiting)).await {
+        Ok(Ok(())) => ExitCode::SUCCESS,
+        Ok(Err(e)) => {
+            eprintln!("ntwk-agents: {e}");
+            ExitCode::FAILURE
+        }
+        Err(_) => {
+            eprintln!("ntwk-agents: timed out after {}s: {}", args.timeout.as_secs(), waiting.borrow());
+            ExitCode::from(TIMED_OUT)
+        }
+    }
+}
+
+async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<(), String> {
+    let app = App::run_spare(Options::new(home("cli"), UNLISTED.to_string()), false, &spares(), false).await?;
+    let now = |what: String| *waiting.borrow_mut() = what;
+    if matches!(command, "runners" | "ls") {
+        now("catching up with the others".to_string());
+        if app.caught_up().await?.is_none() {
+            eprintln!("ntwk-agents: no runner or terminal is up here: this is what was known last");
+        }
+        return if command == "ls" { ls(&app, args.json).await } else { runners(&app, args.json).await };
+    }
+
+    // nothing is written until someone is there to take it: else it would wait in this home, and
+    // happen whenever a later command took that up
+    now("no runner is up here (`ntwk-agents runner`), so nothing was asked for".to_string());
+    while app.caught_up().await?.is_none() {
+        tokio::time::sleep(POLL).await;
+    }
+
+    let name = args.words[0].as_str();
+    match command {
+        "stop" => {
+            let a = match find(&app.agents().await?, name, |a| a.status != "ended")? {
+                Found::Fit(a) => a,
+                Found::Unfit(a) => {
+                    println!("{}", describe(&a));
+                    return Ok(());
+                }
+            };
+            now(format!("{} was asked to stop, and its runner hasn't said it has", a.name));
+            if a.status != "stopping" {
+                if let Err(e) = app.stop(&a.id).await {
+                    // it may have ended just now, which is what was wanted
+                    if !agent(&app, &a.id).await?.is_some_and(|a| a.status == "ended") {
+                        return Err(e);
+                    }
+                }
+            }
+            let a = until(&app, &a.id, |a| a.status == "ended").await?;
+            println!("{}", describe(&a));
+            Ok(())
+        }
+        "clean" => {
+            let a = match find(&app.agents().await?, name, |a| a.status == "ended" && !a.repos.is_empty() && a.clean != "done")? {
+                Found::Fit(a) => a,
+                Found::Unfit(a) if a.clean == "done" => {
+                    println!("workspace removed");
+                    return Ok(());
+                }
+                Found::Unfit(a) if a.repos.is_empty() => return Err(format!("{} has no workspace", a.name)),
+                Found::Unfit(a) => return Err(format!("{} is {}: stop it first", a.name, a.status)),
+            };
+            now(format!("{}'s runner was asked to remove its workspace, and hasn't answered", a.name));
+            app.clean(&a.id, args.words.len() == 2).await?;
+            // answered: not by what it said the last time it was asked
+            let before = a.cleans;
+            let a = until(&app, &a.id, |a| a.cleans > before && !a.clean.starts_with("asked")).await?;
+            if a.clean != "done" {
+                return Err(format!("{}'s workspace {}", a.name, a.clean));
+            }
+            println!("workspace removed");
+            Ok(())
+        }
+        _ => {
+            let runner = pick_runner(&app.runners().await?, args.runner.as_deref()).map_err(|e| format!("{e} (`ntwk-agents runners` lists them, --runner picks one)"))?;
+            let (place, prompt) = (args.words[1].as_str(), args.words[2..].join(" "));
+            let id = match command {
+                "work" => {
+                    let (repos, base) = repos_and_base(place)?;
+                    app.start_in(name, &runner, "claude-code", &repos, base, &prompt).await?
+                }
+                "run" => app.start(name, &runner, "command", &full(place)?, &prompt).await?,
+                _ => app.start(name, &runner, "claude-code", &full(place)?, &prompt).await?,
+            };
+            now(format!("{name} was asked for, and its runner hasn't started it. It still may: `ntwk-agents stop {}` calls it off", &id[..12]));
+            let a = until(&app, &id, |a| a.status == "running" || a.status == "ended").await?;
+            match a.why.as_str() {
+                _ if a.status == "running" => println!("{}", attach(&a)),
+                // a command that was over before this looked
+                "exited 0" => println!("{}", describe(&a)),
+                _ => return Err(format!("{name} {}", describe(&a))),
+            }
+            Ok(())
+        }
+    }
+}
+
+async fn runners(app: &App, json: bool) -> Result<(), String> {
+    let runners = app.runners().await?;
+    if json {
+        return print_json(&runners);
+    }
+    for r in runners {
+        println!("{}  {}", r.name, &r.key[..16]);
+    }
+    Ok(())
+}
+
+async fn ls(app: &App, json: bool) -> Result<(), String> {
+    let agents = app.agents().await?;
+    if json {
+        return print_json(&agents);
+    }
+    for a in agents {
+        println!("{}  {:<16} {:<11} {}  {}", &a.id[..12], a.name, a.run, where_(&a), describe(&a));
+    }
+    Ok(())
+}
+
+fn print_json(v: &impl serde::Serialize) -> Result<(), String> {
+    println!("{}", serde_json::to_string_pretty(v).map_err(|e| e.to_string())?);
+    Ok(())
+}
+
+async fn agent(app: &App, id: &str) -> Result<Option<Agent>, String> {
+    Ok(app.agents().await?.into_iter().find(|a| a.id == id))
+}
+
+/// Wait until an agent is as wanted (the command's timeout ends it otherwise)
+async fn until(app: &App, id: &str, wanted: impl Fn(&Agent) -> bool) -> Result<Agent, String> {
+    loop {
+        if let Some(a) = agent(app, id).await?.filter(&wanted) {
+            return Ok(a);
+        }
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+#[derive(Debug)]
+enum Found {
+    /// the one the command can act on
+    Fit(Agent),
+    /// none it can act on, but this one has the name
+    Unfit(Agent),
+}
+
+/// The agent a command means: by name, session, or the start of its id. Names may repeat, so if
+/// more than one fits, this doesn't guess which to stop or clean
+fn find(agents: &[Agent], name: &str, fits: impl Fn(&Agent) -> bool) -> Result<Found, String> {
+    let named: Vec<&Agent> = agents.iter().filter(|a| a.name == name || (!name.is_empty() && a.session == name) || (name.len() >= 6 && a.id.starts_with(name))).collect();
+    let fit: Vec<&Agent> = named.iter().copied().filter(|a| fits(a)).collect();
+    match (fit.as_slice(), named.as_slice()) {
+        ([a], _) => Ok(Found::Fit((*a).clone())),
+        ([], []) => Err(format!("no agent {name}")),
+        // the likeliest to be meant: one that isn't over
+        ([], _) => Ok(Found::Unfit((*named.iter().find(|a| a.status != "ended").unwrap_or(&named[0])).clone())),
+        _ => {
+            let ids: Vec<&str> = fit.iter().map(|a| &a.id[..12]).collect();
+            Err(format!("more than one agent {name}: name it by its id, one of {}", ids.join(", ")))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(a: &Args) -> Vec<&str> {
+        a.words.iter().map(|w| w.as_str()).collect()
+    }
+
+    #[test]
+    fn options_go_before_a_prompt_or_command_which_keeps_its_own() {
+        let a = parse("run", &["--runner", "r", "x", "--timeout", "5", ".", "cargo", "test", "--json", "--timeout"]).unwrap();
+        assert_eq!((a.runner.as_deref(), a.timeout, a.json), (Some("r"), Duration::from_secs(5), false));
+        assert_eq!(words(&a), ["x", ".", "cargo", "test", "--json", "--timeout"]);
+        assert_eq!(words(&parse("start", &["x", ".", "--", "--runner is broken"]).unwrap()), ["x", ".", "--runner is broken"]);
+        assert!(parse("ls", &["--json"]).unwrap().json);
+    }
+
+    #[test]
+    fn what_a_command_cannot_mean_is_refused() {
+        for (command, args) in [
+            ("ls", vec!["x"]),
+            ("ls", vec!["--runner", "r"]),
+            ("start", vec!["x"]),
+            ("start", vec!["x", ".", "--jsn", "hello"]),
+            ("run", vec!["x", "."]),
+            ("run", vec!["x", ".", "sh", "-c", "echo hi"]),
+            ("stop", vec![]),
+            ("stop", vec!["x", "--timeout"]),
+            ("stop", vec!["x", "--timeout", "0"]),
+            ("clean", vec!["x", "farce"]),
+        ] {
+            assert!(parse(command, &args).is_err(), "{command} {args:?}");
+        }
+        assert!(parse("run", &["x", ".", "cargo test"]).is_ok(), "a whole command in one argument");
+    }
+}

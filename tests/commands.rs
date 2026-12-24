@@ -1,0 +1,334 @@
+//! The one-shot commands, as a script runs them: the built binary, a process each, against a runner
+//! whose tmux is on a socket of the test's own. Everything they'd share with yours (homes, keys,
+//! the peers folder) is in a folder of the test's, and `claude` is a script of the test's.
+
+use std::collections::BTreeSet;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+
+use ntwk_agents::{App, Options, RunnerOptions};
+use serde_json::Value;
+
+/// A tmux server of the test's own: gone, with its socket file, however the test ends
+struct Server(String);
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let path = Command::new("tmux").args(["-L", &self.0, "display-message", "-p", "#{socket_path}"]).output();
+        let _ = Command::new("tmux").args(["-L", &self.0, "kill-server"]).output();
+        if let Ok(out) = path {
+            let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if path.ends_with(&self.0) {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+}
+
+struct World {
+    dir: tempfile::TempDir,
+    socket: String,
+    _server: Server,
+}
+
+/// A process that's stopped however the test ends
+struct Kill(Child);
+
+impl Drop for Kill {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Put a claude first in this process's PATH that says what it was given, and stays: no test starts
+/// a real one. An agent gets the PATH of the tmux client that starts it, so the runner's, which
+/// runs in this process
+fn stand_in_claude() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let bin = Path::new(env!("CARGO_TARGET_TMPDIR")).join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("claude"), "#!/bin/sh\nprintf '%s\\n' \"$@\" > claude-args\nexec sleep 300\n").unwrap();
+        std::fs::set_permissions(bin.join("claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()));
+    });
+}
+
+impl World {
+    fn new(test: &str) -> World {
+        stand_in_claude();
+        let dir = tempfile::tempdir().unwrap();
+        let socket = format!("ntwk-agents-test-{}-{test}", std::process::id());
+        let server = Server(socket.clone());
+        assert!(Command::new("tmux").args(["-L", &socket, "new-session", "-d", "-s", "decoy", "sleep", "600"]).status().unwrap().success());
+        World { dir, socket, _server: server }
+    }
+
+    fn at(&self, p: &str) -> PathBuf {
+        self.dir.path().canonicalize().unwrap().join(p)
+    }
+
+    /// A folder for agents to run in
+    fn work(&self) -> String {
+        std::fs::create_dir_all(self.at("work")).unwrap();
+        self.at("work").to_string_lossy().into_owned()
+    }
+
+    async fn runner(&self) -> App {
+        self.runner_as("test", "keys").await
+    }
+
+    async fn runner_as(&self, name: &str, keys: &str) -> App {
+        App::run(Options {
+            home: self.at(&format!("runner-{name}")),
+            keys: self.at(keys),
+            sync: ntwk_syncer::free_address().unwrap(),
+            runner: Some(RunnerOptions { name: name.into(), socket: Some(self.socket.clone()), workspaces: None }),
+            peers_dir: Some(self.at("peers/agents")),
+        })
+        .await
+        .unwrap()
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_ntwk-agents"));
+        c.args(args).env("NTWK_AGENTS_HOME", self.at("front")).env("NTWK_KEYS", self.at("keys")).env("NTWK_PEERS", self.at("peers"));
+        c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        c
+    }
+
+    /// Run a command to its end, with longer than its own minute: a debug build takes seconds to
+    /// start, and many times that with every test at once
+    async fn cmd(&self, args: &[&str]) -> Output {
+        self.start(args).await
+    }
+
+    /// The same, on its way already: several of these run at once
+    fn start(&self, args: &[&str]) -> impl std::future::Future<Output = Output> + 'static {
+        let mut all = vec![args[0], "--timeout", "300"];
+        all.extend(&args[1..]);
+        finish(self.command(&all).spawn().unwrap())
+    }
+
+    /// Run a command that should succeed: its stdout
+    async fn ok(&self, args: &[&str]) -> String {
+        let o = self.cmd(args).await;
+        assert!(o.status.success(), "{args:?}: {o:?}");
+        out(&o)
+    }
+
+    async fn json(&self, command: &str) -> Vec<Value> {
+        serde_json::from_str(&self.ok(&[command, "--json"]).await).unwrap()
+    }
+
+    fn has(&self, session: &str) -> bool {
+        Command::new("tmux").args(["-L", &self.socket, "has-session", "-t", &format!("={session}")]).stderr(Stdio::null()).status().unwrap().success()
+    }
+}
+
+async fn finish(c: Child) -> Output {
+    tokio::task::spawn_blocking(move || c.wait_with_output().unwrap()).await.unwrap()
+}
+
+fn out(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+fn err(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).trim().to_string()
+}
+
+/// The session in an attach line, which is all `start`, `run` and `work` print
+fn session(line: &str) -> &str {
+    let s = line.strip_prefix("tmux attach -t ").unwrap_or_else(|| panic!("not an attach line: {line}"));
+    assert!(!s.contains(char::is_whitespace), "{line}");
+    s
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let o = Command::new("git").args(["-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "init.defaultBranch=main", "-C"]).arg(dir).args(args).output().unwrap();
+    assert!(o.status.success(), "git {args:?}: {}", err(&o));
+}
+
+fn repo(dir: &Path) -> String {
+    std::fs::create_dir_all(dir).unwrap();
+    git(dir, &["init", "-q"]);
+    std::fs::write(dir.join("a.txt"), "a").unwrap();
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "-qm", "first"]);
+    dir.to_string_lossy().into_owned()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agent_from_start_to_stop() {
+    let w = World::new("one");
+    let _r = w.runner().await;
+    let runners = w.json("runners").await;
+    assert_eq!(runners.len(), 1);
+    assert_eq!(runners[0]["name"], "test");
+
+    let line = w.ok(&["run", "sleeper", &w.work(), "sleep", "300"]).await;
+    let s = session(&line);
+    assert!(w.has(s), "it's running by the time the command is back");
+
+    let agents = w.json("ls").await;
+    assert_eq!(agents.len(), 1);
+    let a = &agents[0];
+    assert_eq!((&a["name"], &a["status"], &a["session"], &a["prompt"]), (&"sleeper".into(), &"running".into(), &s.into(), &"sleep 300".into()));
+    assert_eq!(a["runner"], runners[0]["key"]);
+    assert!(w.ok(&["ls"]).await.contains(&line), "and the table says how to attach");
+
+    assert_eq!(w.ok(&["stop", "sleeper"]).await, "ended: stopped");
+    assert!(!w.has(s), "it's gone by the time the command is back");
+    assert_eq!(w.json("ls").await[0]["status"], "ended");
+    // stopping it again has nothing to do, by its session's name too
+    assert_eq!(w.ok(&["stop", s]).await, "ended: stopped");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn failures_say_why_and_exit_so() {
+    let w = World::new("fail");
+    let _r = w.runner().await;
+    let o = w.cmd(&["run", "lost", "/no/such/dir/anywhere", "true"]).await;
+    assert_eq!(o.status.code(), Some(1));
+    assert!(err(&o).contains("ended: no such directory: /no/such/dir/anywhere"), "{o:?}");
+    assert_eq!(out(&o), "");
+
+    for args in [&["stop", "nobody"][..], &["clean", "nobody"], &["clean", "lost"], &["run", "--runner", "nobody", "x", "/", "true"]] {
+        let o = w.cmd(args).await;
+        assert_eq!(o.status.code(), Some(1), "{args:?}: {o:?}");
+    }
+    assert_eq!(w.cmd(&["run", "x"]).await.status.code(), Some(2));
+
+    // two of a name: neither is stopped on a guess
+    let a = w.ok(&["run", "twin", &w.work(), "sleep 300"]).await;
+    let b = w.ok(&["run", "twin", &w.work(), "sleep 300"]).await;
+    let o = w.cmd(&["stop", "twin"]).await;
+    assert_eq!(o.status.code(), Some(1));
+    assert!(err(&o).contains("more than one agent twin"), "{o:?}");
+    w.ok(&["stop", session(&a)]).await;
+    assert!(w.has(session(&b)));
+    w.ok(&["stop", "twin"]).await;
+    assert!(!w.has(session(&b)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn with_no_runner_a_start_times_out_and_is_not_left_to_happen_later() {
+    let w = World::new("alone");
+    let o = w.cmd(&["run", "--timeout", "45", "ghost", &w.work(), "sleep", "300"]).await;
+    assert_eq!(o.status.code(), Some(124), "{o:?}");
+    assert!(err(&o).contains("timed out after 45s: no runner is up here"), "{o:?}");
+
+    // ls says what it knows, and that no one is there
+    let o = w.cmd(&["ls", "--json"]).await;
+    assert_eq!((o.status.code(), out(&o).as_str()), (Some(0), "[]"));
+    assert!(err(&o).contains("no runner or terminal is up"), "{o:?}");
+
+    let _r = w.runner().await;
+    assert!(w.json("ls").await.is_empty(), "nothing waited for the runner");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_workspace_of_its_own_and_cleaning_it() {
+    let w = World::new("work");
+    let _r = w.runner().await;
+    let (one, two) = (repo(&w.at("src/one")), repo(&w.at("src/two")));
+    let line = w.ok(&["work", "maker", &format!("{one},{two}@main"), "fix", "the test"]).await;
+    let ws = w.at("src/.agents").join(session(&line));
+    assert!(ws.join("two/a.txt").exists());
+    // the test's claude got the prompt, as one argument
+    let args = ws.join("one/claude-args");
+    for _ in 0..100 {
+        if std::fs::read_to_string(&args).is_ok_and(|a| a.ends_with('\n')) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(std::fs::read_to_string(&args).unwrap().lines().last(), Some("fix the test"));
+
+    let o = w.cmd(&["clean", "maker"]).await;
+    assert_eq!(o.status.code(), Some(1));
+    assert!(err(&o).contains("stop it first"), "{o:?}");
+    w.ok(&["stop", "maker"]).await;
+
+    // kept, each time it's asked, as there's work in it
+    for _ in 0..2 {
+        let o = w.cmd(&["clean", "maker"]).await;
+        assert_eq!(o.status.code(), Some(1));
+        assert!(err(&o).contains("kept: uncommitted changes in one"), "{o:?}");
+    }
+    assert!(args.exists());
+
+    // asked by several at once, each gets its answer
+    let all: Vec<_> = (0..4).map(|_| tokio::spawn(w.start(&["clean", "maker", "force"]))).collect();
+    for c in all {
+        let o = c.await.unwrap();
+        assert!(o.status.success(), "{o:?}");
+        assert_eq!(out(&o), "workspace removed");
+    }
+    assert!(!ws.exists());
+    assert_eq!(w.ok(&["clean", "maker"]).await, "workspace removed");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn many_at_once_beside_two_terminals_keep_stores_of_their_own() {
+    let w = World::new("many");
+    let _r = w.runner().await;
+    // two terminals, open throughout: their stdin stays open
+    let _terminals: Vec<Kill> = (0..2).map(|_| Kill(w.command(&[]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap())).collect();
+
+    let n = 6;
+    let dir = w.work();
+    for round in 0..2 {
+        let all: Vec<_> = (0..n).map(|i| tokio::spawn(w.start(&["run", &format!("a{round}{i}"), &dir, "sleep 300"]))).collect();
+        for c in all {
+            let o = c.await.unwrap();
+            assert!(o.status.success(), "{o:?}");
+            assert!(w.has(session(&out(&o))), "{o:?}");
+        }
+    }
+    let names: BTreeSet<String> = w.json("ls").await.iter().map(|a| a["name"].as_str().unwrap().to_string()).collect();
+    assert_eq!(names.len(), 2 * n);
+
+    // every store holds each of its events once: two nodes writing to one would each add it
+    let mut stores = vec![w.at("front/node")];
+    stores.extend(std::fs::read_dir(w.at("front/spare")).unwrap().map(|d| d.unwrap().path().join("node")));
+    assert!(stores.len() > n, "a home each: {stores:?}");
+    assert!(stores.len() <= n + 3, "used again by the next: {stores:?}");
+    for s in stores {
+        let log = std::fs::read_to_string(s.join("log")).unwrap();
+        let ids: Vec<&str> = log.lines().map(|l| l.split(' ').next().unwrap()).collect();
+        assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), ids.len(), "{}", s.display());
+        assert_eq!(std::fs::read_dir(s.join("events")).unwrap().count(), ids.len(), "{}", s.display());
+    }
+    // and none of the commands is left in the peers folder: the runner and the terminals are
+    assert_eq!(std::fs::read_dir(w.at("peers/agents")).unwrap().count(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn with_two_runners_one_is_picked() {
+    let w = World::new("two");
+    let _a = w.runner_as("a", "keys").await;
+    // another runner of mine: my key, and a runner key of its own
+    std::fs::create_dir(w.at("keys-b")).unwrap();
+    std::fs::copy(w.at("keys/ntwk-me.key"), w.at("keys-b/ntwk-me.key")).unwrap();
+    let _b = w.runner_as("b", "keys-b").await;
+
+    let o = w.cmd(&["run", "x", &w.work(), "sleep 300"]).await;
+    assert_eq!(o.status.code(), Some(1));
+    assert!(err(&o).contains("more than one runner"), "{o:?}");
+    w.ok(&["run", "--runner", "b", "x", &w.work(), "sleep 300"]).await;
+    let b = w.json("runners").await.into_iter().find(|r| r["name"] == "b").unwrap();
+    assert_eq!(w.json("ls").await[0]["runner"], b["key"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_home_is_one_apps_at_a_time() {
+    let w = World::new("lock");
+    let _r = w.runner().await;
+    let again = Options { home: w.at("runner-test"), keys: w.at("keys"), sync: ntwk_syncer::free_address().unwrap(), runner: None, peers_dir: None };
+    let e = App::run(again).await.err().expect("the runner has it");
+    assert!(e.contains("in use"), "{e}");
+}
