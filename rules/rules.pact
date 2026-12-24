@@ -57,6 +57,8 @@ record agent {
     clean: string,
     // how many times its removal has been asked for
     cleans: u32,
+    // and how many of those its runner has answered
+    cleaned: u32,
 }
 
 record runner {

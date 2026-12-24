@@ -364,8 +364,8 @@ fn remove(w: &Workspace, force: bool) -> Result<(), String> {
 }
 
 fn clean(a: &Value, id: &str, session: &str) {
-    // once for each time it's asked
-    let once = format!("cleaned {:?}", field(a, "cleans"));
+    // once for each time it's asked: two asks may arrive together, and each is owed an answer
+    let once = format!("cleaned {:?} of {:?}", field(a, "cleaned"), field(a, "cleans"));
     let tell = |_: &str, _: &str, why: &str| tell_as(id, &once, "cleaned", why, None);
     let Some(w) = workspace(a, session) else { return tell(id, "cleaned", "kept: it has no workspace") };
     let force = text(field(a, "clean")) == "asked force";

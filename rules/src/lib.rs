@@ -381,6 +381,7 @@ fn agent_value(m: &Machine) -> Value {
             ("branch", s(&a.branch)),
             ("clean", s(&a.clean())),
             ("cleans", Value::U32(a.clean_asked)),
+            ("cleaned", Value::U32(a.clean_done)),
         ],
     )
 }
