@@ -14,7 +14,7 @@ name = "ntwk-agents"
 path = "src/main.rs"
 
 [dependencies]
-ntwk-host = { git = "https://github.com/colinrozzi/ntwk", rev = "af7e2a94070119464f913fc65b4ac6c4d7db7251" }
+ntwk-host = { git = "https://github.com/colinrozzi/ntwk", branch = "main" }
 theater-native = { git = "https://github.com/colinrozzi/theater", branch = "main" }
 theater-handler-self = { git = "https://github.com/colinrozzi/theater", branch = "main" }
 theater-handler-message-server = { git = "https://github.com/colinrozzi/theater", branch = "main" }
@@ -29,7 +29,7 @@ theater-handler-process = { git = "https://github.com/colinrozzi/theater", branc
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-ntwk-syncer = { git = "https://github.com/colinrozzi/ntwk", rev = "af7e2a94070119464f913fc65b4ac6c4d7db7251" }
+ntwk-syncer = { git = "https://github.com/colinrozzi/ntwk", branch = "main" }
 
 [dev-dependencies]
 serde_json = "1"

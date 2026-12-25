@@ -1772,7 +1772,7 @@ dependencies = [
 [[package]]
 name = "ntwk-host"
 version = "0.1.0"
-source = "git+https://github.com/colinrozzi/ntwk?rev=af7e2a94070119464f913fc65b4ac6c4d7db7251#af7e2a94070119464f913fc65b4ac6c4d7db7251"
+source = "git+https://github.com/colinrozzi/ntwk?branch=main#dc1d0ff46c8e5a4675921a8aa104c3e3293b6aa8"
 dependencies = [
  "theater",
  "theater-handler-filesystem",
@@ -1788,7 +1788,7 @@ dependencies = [
 [[package]]
 name = "ntwk-syncer"
 version = "0.1.0"
-source = "git+https://github.com/colinrozzi/ntwk?rev=af7e2a94070119464f913fc65b4ac6c4d7db7251#af7e2a94070119464f913fc65b4ac6c4d7db7251"
+source = "git+https://github.com/colinrozzi/ntwk?branch=main#dc1d0ff46c8e5a4675921a8aa104c3e3293b6aa8"
 dependencies = [
  "ntwk-host",
  "serde",

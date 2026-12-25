@@ -4,7 +4,7 @@
   inputs = {
     # Its packages: the wasms the core is composed with and ntwk-host embeds. The same revision as
     # ntwk-host and ntwk-syncer in Cargo.lock: tools/update-deps.sh moves both
-    ntwk.url = "github:colinrozzi/ntwk/af7e2a94070119464f913fc65b4ac6c4d7db7251";
+    ntwk.url = "github:colinrozzi/ntwk";
 
     # the same Rust as ntwk's
     nixpkgs.follows = "ntwk/nixpkgs";
