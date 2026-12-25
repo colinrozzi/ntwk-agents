@@ -71,7 +71,8 @@
               };
               cargoLock = vendored ./Cargo.lock;
               nativeBuildInputs = [ pkgs.pkg-config ntwkPkgs.ntwk-compose ];
-              buildInputs = [ pkgs.openssl ];
+              # nixpkgs has aws-lc-sys and zstd-sys use the system's
+              buildInputs = [ pkgs.aws-lc pkgs.zstd ];
               # ntwk-host and ntwk-syncer embed the node and the syncer from here
               NTWK_WASMS = "${wasms}";
               # where src/runtime.rs embeds the actors from
