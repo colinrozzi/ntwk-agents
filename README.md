@@ -7,18 +7,9 @@ Status: a first version. Agents run as local processes in tmux, on runners of yo
 
 ## Using it
 
-It builds against ntwk and Theater, checked out beside it, and needs nix:
-
 ```sh
-git clone https://github.com/colinrozzi/theater
-git clone https://github.com/colinrozzi/ntwk
-git clone https://github.com/colinrozzi/ntwk-agents
-(cd ntwk && ./build.sh)             # ntwk's packages, which the agent core is composed with
-cd ntwk-agents
-```
-
-```sh
-./build.sh                          # needs nix; ../ntwk (built) and ../theater beside this repo
+git clone https://github.com/colinrozzi/ntwk-agents && cd ntwk-agents
+./build.sh                          # needs nix, nothing else (see Building)
 target/release/ntwk-agents runner   # on a machine to run agents: leave it running
                                     #   (--workspaces <dir>: where agents' workspaces go)
 target/release/ntwk-agents          # anywhere of yours: start, list, stop agents
@@ -121,11 +112,59 @@ Both find each other through `$NTWK_PEERS/agents` on one machine and sync every 
 the same key). A runner's agents keep running when the runner stops; a runner started again picks
 them up.
 
+## Building
+
+```sh
+./build.sh                                  # target/release/ntwk-agents: needs nix, nothing else
+nix build                                   # the same, in result/bin/
+nix develop -c cargo test                   # the tests, after ./build.sh; they need tmux
+nix develop                                 # the shell build.sh runs in: Rust, lld, ntwk-compose
+```
+
+ntwk's and Theater's crates are git dependencies, pinned by the Cargo.locks. The wasms the core is
+composed with (ntwk-sync and ntwk-client), and the node and syncer that ntwk-host and ntwk-syncer embed, are packages
+of ntwk's flake, pinned by flake.lock. So ntwk's revision is pinned twice, and has to be the same in
+both: `./build.sh` and `nix build` check that it is, and stop if not. To take the newest ntwk and
+Theater, in all of them together:
+
+```sh
+tools/update-deps.sh
+```
+
+Theater is spelled `branch = "main"` everywhere, as in ntwk: to cargo, another `branch` or `rev` is
+another Theater, with types that don't match.
+
+### Changing ntwk or Theater with it
+
+With ntwk (and Theater, if you're changing it) checked out beside this repo:
+
+```sh
+tools/local-deps.sh on                                      # from ../ntwk, and ../theater if it's there
+./build.sh
+nix develop $(tools/local-deps.sh args) -c cargo test
+tools/local-deps.sh off                                     # back to the pinned ones
+```
+
+`on` writes a gitignored `.cargo/config.toml` with cargo's `[patch]`, and build.sh then takes the wasms
+from ntwk's flake with `--override-input ntwk git+file:...` (what git tracks in `../ntwk`, committed or
+not; `path:` would copy its `target/` too). A new file there needs a `git add`. While it's on, cargo
+rewrites the Cargo.locks without the revisions: don't commit them (`off` puts the committed ones
+back), and don't `nix build`, which can't see the checkouts. Cargo warns of patches a crate has no
+use for; that's fine.
+
+ntwk's flake builds its wasms with the Theater that ntwk's Cargo.locks pin. For ones built with
+`../theater`, build them in ntwk and say where they are:
+
+```sh
+(cd ../ntwk && tools/local-deps.sh on && ./build.sh)
+NTWK_LOCAL_WASMS=$(realpath ../ntwk/build) ./build.sh       # and the same for nix develop
+```
+
 ## How it's put together
 
 ```text
 agents-app                 app/             granted in src/runtime.rs
-  ├── ntwk-node            ../ntwk/node/manifest.toml
+  ├── ntwk-node            ntwk's node/manifest.toml
   ├── agent-core           core/manifest.toml: agent-rules + ntwk-sync + ntwk-client
   └── agent-runner         runner/manifest.toml (on a runner): tmux, test, git, rmdir, nothing else
 ```
@@ -186,7 +225,7 @@ runs, so how agents run can change under them:
     session outlives the actor and the host. Attach with `tmux attach -t <session>`.
 
 Build: `cd spike/actor && cargo build --release --target wasm32-unknown-unknown`, then
-`cd spike/host && cargo build` (needs ../theater beside this repo).
+`cd spike/host && cargo build`, in `nix develop`.
 
 ## Found along the way
 
