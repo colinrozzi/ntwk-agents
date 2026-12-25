@@ -1,7 +1,7 @@
 //! ntwk-agents' root actor: see app.pact.
 //!
-//! Its children are spawned from manifests that live beside their actors (`../ntwk/node`,
-//! `core/`, `runner/`), with the blanks filled in; each asks for a share of what this actor was
+//! Its children are spawned from manifests that live beside their actors (`core/`,
+//! `runner/`; the node's, from ntwk-host, through setup), with the blanks filled in; each asks for a share of what this actor was
 //! granted, and Theater refuses a child that asks for more.
 
 #![no_std]
@@ -35,7 +35,6 @@ fn rt_stop(id: String) -> Value;
 #[import(module = "theater:simple/lifecycle", name = "monitor")]
 fn monitor(subject: String) -> Result<(), String>;
 
-const NODE_MANIFEST: &str = include_str!("../../../ntwk/node/manifest.toml");
 const CORE_MANIFEST: &str = include_str!("../../core/manifest.toml");
 const RUNNER_MANIFEST: &str = include_str!("../../runner/manifest.toml");
 
@@ -50,6 +49,8 @@ enum Kind {
 }
 
 struct State {
+    /// what the node runs with: ntwk's node/manifest.toml
+    node_manifest: String,
     home: String,
     sync: String,
     /// the runner's name: "" for none
@@ -135,8 +136,8 @@ fn spawn(manifest: String) -> Result<String, String> {
 }
 
 fn start_node() -> Result<(), String> {
-    let store = get(|st| format!("{}/node", st.home));
-    let id = spawn(NODE_MANIFEST.replace("{store}", &store))?;
+    let (manifest, store) = STATE.with(|st| (st.node_manifest.clone(), format!("{}/node", st.home)));
+    let id = spawn(manifest.replace("{store}", &store))?;
     STATE.with_mut(|st| st.node = id);
     Ok(())
 }
@@ -204,9 +205,9 @@ fn init(_config: Value) -> Value {
 }
 
 #[export(name = "ntwk:agents/app.setup")]
-fn setup(home: String, sync: String, runner: String, socket: String, workspaces: String) -> Value {
+fn setup(home: String, sync: String, runner: String, socket: String, workspaces: String, node_manifest: String) -> Value {
     let r = (|| {
-        STATE.set(State { home, sync, runner_name: runner, socket, workspaces, node: String::new(), core: String::new(), runner: String::new(), stopping: Vec::new(), restarts: 0 });
+        STATE.set(State { node_manifest, home, sync, runner_name: runner, socket, workspaces, node: String::new(), core: String::new(), runner: String::new(), stopping: Vec::new(), restarts: 0 });
         start_node()?;
         start_core()?;
         start_runner()?;

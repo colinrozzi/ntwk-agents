@@ -7,7 +7,7 @@
 //!
 //! ```text
 //! agents-app                  granted here
-//!   ├── ntwk-node             ../ntwk/node/manifest.toml
+//!   ├── ntwk-node             ntwk's node/manifest.toml
 //!   ├── agent-core            core/manifest.toml
 //!   └── agent-runner          runner/manifest.toml (on a runner)
 //! ```
