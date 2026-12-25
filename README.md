@@ -134,6 +134,16 @@ tools/update-deps.sh
 Theater is spelled `branch = "main"` everywhere, as in ntwk: to cargo, another `branch` or `rev` is
 another Theater, with types that don't match.
 
+### The app without this binary
+
+`packages.<system>.app` is what the app runs, for another host to run it: a machine's
+[keeper](https://github.com/colinrozzi/keeper) keeps a runner up from it. A folder with the root,
+`agents-app.wasm`; the packages it spawns by name, `ntwk-node`, `agent-core` and `agent-runner` (each
+a `.wasm`); and `ntwk-node.toml`, which its setup takes last (app/app.pact). `src/runtime.rs` is the
+grant it needs. A host locks the app's home (`<home>/lock`), as this binary does, and lists where the
+app syncs in `$NTWK_PEERS/agents`, calling its `ntwk:agents/peers.add-peer` and `tick`
+(ntwk-syncer's `discover`).
+
 ### Changing ntwk or Theater with it
 
 With ntwk (and Theater, if you're changing it) checked out beside this repo:
@@ -173,11 +183,12 @@ agents-app                 app/             granted in src/runtime.rs
 rules/   agent-rules, a package: the events, who may write each, the sync policy
 core/    the agent core's entry: composed with agent-rules, ntwk-sync and ntwk-client
 runner/  the runner: reconciles the agents that name it with its tmux sessions, each tick
-app/     the root actor: the tree above, and restarts
+app/     the root actor: the tree above, and restarts; it dies if it gives up on a child
 src/     the host: runtime.rs (the runtime and the root), lib.rs (App), main.rs (runner, terminal),
          oneshot.rs (one command at a time)
 tests/   agents.rs: a front end and a runner, with real tmux on a socket of the test's own;
-         commands.rs: the one-shot commands, as processes, against such a runner
+         commands.rs: the one-shot commands, as processes, against such a runner;
+         restarts.rs: the root's restarts, and giving up
 spike/   the first spike: Claude Code driven through Theater's process handler
 ```
 
