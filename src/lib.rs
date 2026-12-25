@@ -193,7 +193,7 @@ impl App {
             Some(r) => (r.name.clone(), r.socket.clone().unwrap_or_default(), r.workspaces.as_ref().map(|w| w.to_string_lossy().into_owned()).unwrap_or_default()),
             None => (String::new(), String::new(), String::new()),
         };
-        runtime::call(&root, "ntwk:agents/app.setup", vec![s(&home.to_string_lossy()), s(&opts.sync), s(&name), s(&socket), s(&workspaces)]).await?;
+        runtime::call(&root, "ntwk:agents/app.setup", vec![s(&home.to_string_lossy()), s(&opts.sync), s(&name), s(&socket), s(&workspaces), s(ntwk_host::NODE_MANIFEST)]).await?;
         let unlisted = opts.sync.ends_with(":0");
         let list_in = if unlisted { None } else { opts.peers_dir.clone() };
         let discovery = ntwk_syncer::discover(root.clone(), "ntwk:agents/peers", opts.sync.clone(), list_in)?;

@@ -6,9 +6,9 @@ edition = "2021"
 [workspace]
 
 [dependencies]
-theater = { path = "../../../theater/crates/theater" }
-theater-native = { path = "../../../theater/crates/theater-native" }
-theater-handler-self = { path = "../../../theater/crates/theater-handler-self" }
-theater-handler-process = { path = "../../../theater/crates/theater-handler-process" }
+theater = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+theater-native = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+theater-handler-self = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+theater-handler-process = { git = "https://github.com/colinrozzi/theater", branch = "main" }
 tokio = { version = "1", features = ["full"] }
 serde_json = "1"

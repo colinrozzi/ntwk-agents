@@ -2,7 +2,7 @@
 // it spawns its children with a share of that (each from the manifest beside its actor):
 //
 //   agents-app
-//     ├── ntwk-node      (../ntwk/node/manifest.toml)
+//     ├── ntwk-node      (ntwk's node/manifest.toml)
 //     ├── agent-core     (core/manifest.toml): given the node
 //     └── agent-runner   (runner/manifest.toml), on a runner: given the core
 //
@@ -56,8 +56,9 @@ exports {
 
     // once, from its host: the app's home (its node's store goes in <home>/node), where the core
     // syncs, and, to be a runner, its name, tmux socket and workspaces ("" for no runner; "" for
-    // tmux's own socket; "" for beside an agent's repos). Answers the core's id
-    ntwk:agents/app.setup: func(home: string, sync: string, runner: string, socket: string, workspaces: string) -> result<string, string>,
+    // tmux's own socket; "" for beside an agent's repos); and the manifest its node runs with
+    // (ntwk-host's NODE_MANIFEST). Answers the core's id
+    ntwk:agents/app.setup: func(home: string, sync: string, runner: string, socket: string, workspaces: string, node-manifest: string) -> result<string, string>,
     // the core running now (a restart makes a new one)
     ntwk:agents/app.core: func() -> result<string, string>,
 

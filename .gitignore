@@ -1,2 +1,6 @@
 target/
 build/
+# nix build
+result
+# tools/local-deps.sh
+.cargo/

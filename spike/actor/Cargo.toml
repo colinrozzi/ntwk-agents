@@ -11,7 +11,7 @@ crate-type = ["cdylib"]
 [dependencies]
 packr-guest = { version = "0.24", features = ["derive"] }
 packr-abi = { version = "0.24", default-features = false }
-theater-guest = { path = "../../../theater/crates/theater-guest" }
+theater-guest = { git = "https://github.com/colinrozzi/theater", branch = "main" }
 
 [profile.release]
 opt-level = "s"
