@@ -85,6 +85,8 @@ struct Agent {
     note: String,
     repos: String,
     base: String,
+    /// what it's for, by id: a ticket
+    what_for: String,
     workspace: String,
     branch: String,
     /// clean events asked for (and whether the last was forced), and cleaned events since
@@ -216,7 +218,7 @@ impl Machine {
             "agent" if genesis => {
                 self.here = true;
                 self.kind = "agent".to_string();
-                self.agent = Agent { name: f("name"), author: e.author.clone(), runner: f("runner"), run: f("run"), dir: f("dir"), prompt: e.rest.clone(), repos: f("repos"), base: f("base"), ..Agent::default() };
+                self.agent = Agent { name: f("name"), author: e.author.clone(), runner: f("runner"), run: f("run"), dir: f("dir"), prompt: e.rest.clone(), repos: f("repos"), base: f("base"), what_for: Some(f("for")).filter(|x| is_id(x)).unwrap_or_default(), ..Agent::default() };
             }
             "running" if self.kind == "agent" && e.author == self.agent.runner && self.agent.why.is_none() => {
                 self.agent.session = f("session");
@@ -392,6 +394,7 @@ fn agent_value(m: &Machine) -> Value {
             ("base", s(&a.base)),
             ("workspace", s(&a.workspace)),
             ("branch", s(&a.branch)),
+            ("for", s(&a.what_for)),
             ("clean", s(&a.clean())),
             ("cleans", Value::U32(a.clean_asked)),
             ("cleaned", Value::U32(a.clean_done)),
@@ -472,7 +475,7 @@ fn runners() -> Value {
 }
 
 #[export(name = "ntwk:agents/rules.start")]
-fn start(name: String, runner: String, run: String, dir: String, prompt: String, repos: Vec<String>, base: String) -> Value {
+fn start(name: String, runner: String, run: String, dir: String, prompt: String, repos: Vec<String>, base: String, what_for: String) -> Value {
     string((|| {
         set_up()?;
         let name = one_line("a name", &name)?;
@@ -485,6 +488,11 @@ fn start(name: String, runner: String, run: String, dir: String, prompt: String,
         if run != "claude-code" && run != "command" {
             return Err("an agent runs as claude-code or command".to_string());
         }
+        let what_for = match what_for.as_str() {
+            "" => String::new(),
+            x if is_id(x) => format!("for {}\n", x),
+            _ => return Err("what an agent is for is an id: 64 hex".to_string()),
+        };
         // with repos, the runner makes its directory: the workspace
         let mut workspace = String::new();
         let dir = if repos.is_empty() {
@@ -509,7 +517,7 @@ fn start(name: String, runner: String, run: String, dir: String, prompt: String,
         if run == "command" && prompt.trim().is_empty() {
             return Err("a command agent needs its command".to_string());
         }
-        publish(KEY, None, Vec::new(), format!("kind agent\nname {}\nrunner {}\nrun {}\ndir {}\n{}nonce {:016x}\n\n{}", name, runner, run, dir, workspace, random_u64(), prompt))
+        publish(KEY, None, Vec::new(), format!("kind agent\nname {}\nrunner {}\nrun {}\ndir {}\n{}{}nonce {:016x}\n\n{}", name, runner, run, dir, workspace, what_for, random_u64(), prompt))
     })())
 }
 

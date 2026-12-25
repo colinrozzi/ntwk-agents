@@ -332,3 +332,133 @@ async fn a_home_is_one_apps_at_a_time() {
     let e = App::run(again).await.err().expect("the runner has it");
     assert!(e.contains("in use"), "{e}");
 }
+
+// ── tickets ─────────────────────────────────────────────────────────────────
+
+const TICKET: &str = "3f9a2c3f9a2c3f9a2c3f9a2c3f9a2c3f9a2c3f9a2c3f9a2c3f9a2c3f9a2c3f9a";
+
+/// An ntwk-tickets of the test's: it answers from files, and keeps what it was asked. Reading is
+/// what `ntwk-tickets show --json` and `projects --json` say; writing fails while there's a file
+/// `refuse`
+fn stand_in_tickets(w: &World, reporter: &str) -> String {
+    let dir = w.at("tickets");
+    std::fs::create_dir_all(&dir).unwrap();
+    let change = |kind: &str, text: &str| serde_json::json!({"id": "1", "author": reporter, "kind": kind, "text": text, "parents": [], "depth": 1});
+    let ticket = serde_json::json!({
+        "name": "t-3f9a2c", "id": TICKET, "project": "ntwk", "project_id": "cd".repeat(32), "parent": null, "title": "Fix the timer",
+        "body": "It's late;\n\nby a \"lot\".", "reporter": reporter, "assignee": null, "status": "open", "comments": 1, "links": 0,
+        "children": [], "changes": [change("status", "open"), change("comment", "Only on $Mondays.")],
+    });
+    std::fs::write(dir.join("ticket"), ticket.to_string()).unwrap();
+    let projects = serde_json::json!([{"name": "ntwk", "id": "cd".repeat(32), "author": reporter, "members": [reporter], "tickets": 1, "here": true}]);
+    std::fs::write(dir.join("projects"), projects.to_string()).unwrap();
+    let script = format!(
+        "#!/bin/sh\ncd '{}'\nc=$1; shift 3\necho \"$c $*\" >> asked\ncase $c in\nshow) cat ticket;;\nprojects) cat projects;;\n*) if [ -e refuse ]; then echo 'ntwk-tickets: not today' >&2; exit 1; fi;;\nesac\n",
+        dir.display()
+    );
+    let path = dir.join("tickets.sh");
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+impl World {
+    async fn with_tickets(&self, tickets: &str, args: &[&str]) -> Output {
+        let mut all = vec![args[0], "--timeout", "300"];
+        all.extend(&args[1..]);
+        finish(self.command(&all).env("NTWK_TICKETS", tickets).spawn().unwrap()).await
+    }
+
+    /// What the stand-in was asked since the last time
+    fn asked(&self) -> Vec<String> {
+        let path = self.at("tickets/asked");
+        let asked = std::fs::read_to_string(&path).unwrap_or_default();
+        let _ = std::fs::remove_file(path);
+        asked.lines().map(String::from).collect()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_ticket_is_handed_to_an_agent_and_each_names_the_other() {
+    let w = World::new("ticket");
+    let r = w.runner().await;
+    let tickets = stand_in_tickets(&w, r.key());
+    let runner = w.json("runners").await[0]["key"].as_str().unwrap().to_string();
+    let repo = repo(&w.at("src/one"));
+
+    let o = w.with_tickets(&tickets, &["work", "--ticket", "t-3f9a2c", "fixer", &repo, "mind", "the --tests"]).await;
+    assert!(o.status.success(), "{o:?}");
+    let line = out(&o);
+    let agents = w.json("ls").await;
+    let a = &agents[0];
+    assert_eq!((&a["for"], &a["status"], &a["session"]), (&TICKET.into(), &"running".into(), &session(&line).into()));
+    assert!(w.ok(&["ls"]).await.contains(" for 3f9a2c3f9a2c  "), "and the table shows it");
+
+    // the ticket was read, the runner made a member before there was an agent, and then given it
+    let id = a["id"].as_str().unwrap();
+    let project = "cd".repeat(32);
+    let given = |t: &str| [format!("link {t} agent:{id}"), format!("status {t} in-progress"), format!("assign {t} {runner}")];
+    let mut want = vec!["show --json t-3f9a2c".to_string(), "projects --json".to_string(), format!("project add {project} {runner}")];
+    want.extend(given("t-3f9a2c3f9a2c"));
+    assert_eq!(w.asked(), want);
+
+    // its prompt, whole and as one argument (the agent's record has it as it was sent)
+    let prompt = a["prompt"].as_str().unwrap();
+    for x in ["# Fix the timer", "It's late;\n\nby a \"lot\".", "Only on $Mondays.", "mind the --tests", "ntwk-tickets comment --as runner t-3f9a2c3f9a2c "] {
+        assert!(prompt.contains(x), "no {x:?} in {prompt}");
+    }
+    let args = w.at("src/.agents").join(session(&line)).join("one/claude-args");
+    for _ in 0..100 {
+        if std::fs::read_to_string(&args).is_ok_and(|a| a.ends_with('\n')) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(std::fs::read_to_string(&args).unwrap().ends_with(&format!("\n{prompt}\n")));
+
+    // a member already: it isn't added again. And if the ticket can't be written, it says what's left
+    let members = format!("[{{\"id\": \"{project}\", \"members\": [\"{}\", \"{runner}\"]}}]", r.key());
+    std::fs::write(w.at("tickets/projects"), members).unwrap();
+    std::fs::write(w.at("tickets/refuse"), "").unwrap();
+    let o = w.with_tickets(&tickets, &["work", "--ticket", "t-3f9a2c", "second", &repo]).await;
+    assert_eq!(o.status.code(), Some(1), "{o:?}");
+    assert!(w.has(session(&out(&o))), "it's running, and how to attach was said");
+    let agents = w.json("ls").await;
+    let id = agents.iter().find(|a| a["name"] == "second").unwrap()["id"].as_str().unwrap();
+    assert!(err(&o).contains("not today") && err(&o).contains(&format!("  ntwk-tickets link t-3f9a2c3f9a2c agent:{id}\n  ntwk-tickets status")), "{o:?}");
+    assert_eq!(w.asked(), ["show --json t-3f9a2c".to_string(), "projects --json".to_string(), format!("link t-3f9a2c3f9a2c agent:{id}")]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_ticket_that_cannot_be_handed_over_starts_no_agent() {
+    let w = World::new("noticket");
+    let r = w.runner().await;
+    let repo = repo(&w.at("src/one"));
+    let work = ["work", "--ticket", "t-3f9a2c", "fixer", &repo];
+
+    let o = w.with_tickets("/no/such/ntwk-tickets", &work).await;
+    assert_eq!(o.status.code(), Some(1));
+    assert!(err(&o).contains("needs ntwk-tickets, and there's no /no/such/ntwk-tickets") && err(&o).contains("$NTWK_TICKETS"), "{o:?}");
+
+    // someone else's ticket
+    let tickets = stand_in_tickets(&w, &"ee".repeat(32));
+    let o = w.with_tickets(&tickets, &work).await;
+    assert_eq!(o.status.code(), Some(1));
+    assert!(err(&o).contains("only its reporter and its assignee may"), "{o:?}");
+
+    // the runner can't be made a member
+    let tickets = stand_in_tickets(&w, r.key());
+    std::fs::write(w.at("tickets/refuse"), "").unwrap();
+    let o = w.with_tickets(&tickets, &work).await;
+    assert_eq!(o.status.code(), Some(1));
+    assert!(err(&o).contains("ntwk-tickets project: not today"), "{o:?}");
+    assert!(w.json("ls").await.is_empty());
+
+    // and an agent that didn't start leaves the ticket as it was
+    std::fs::remove_file(w.at("tickets/refuse")).unwrap();
+    w.asked();
+    let o = w.with_tickets(&tickets, &["work", "--ticket", "t-3f9a2c", "fixer", &format!("{repo}@nowhere")]).await;
+    assert_eq!(o.status.code(), Some(1));
+    assert!(err(&o).contains("couldn't make its workspace"), "{o:?}");
+    assert!(w.asked().iter().all(|a| !a.starts_with("link") && !a.starts_with("status") && !a.starts_with("assign")));
+}
