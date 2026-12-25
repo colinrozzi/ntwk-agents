@@ -136,13 +136,12 @@ another Theater, with types that don't match.
 
 ### The app without this binary
 
-`packages.<system>.app` is what the app runs, for another host to run it: a machine's
-[keeper](https://github.com/colinrozzi/keeper) keeps a runner up from it. A folder with the root,
-`agents-app.wasm`; the packages it spawns by name, `ntwk-node`, `agent-core` and `agent-runner` (each
-a `.wasm`); and `ntwk-node.toml`, which its setup takes last (app/app.pact). `src/runtime.rs` is the
-grant it needs. A host locks the app's home (`<home>/lock`), as this binary does, and lists where the
-app syncs in `$NTWK_PEERS/agents`, calling its `ntwk:agents/peers.add-peer` and `tick`
-(ntwk-syncer's `discover`).
+`packages.<system>.app` is what the app runs, for another host to run it, as a machine's keeper does.
+It's a folder with the root, `agents-app.wasm`; the packages that spawns by name, `ntwk-node`,
+`agent-core` and `agent-runner` (each a `.wasm`); and `ntwk-node.toml`, which its setup takes last
+(app/app.pact). `src/runtime.rs` is the grant it needs. A host locks the app's home (`<home>/lock`),
+as this binary does, lists where the app syncs in `$NTWK_PEERS/agents`, and calls its
+`ntwk:agents/peers.add-peer` and `tick` (ntwk-syncer's `discover` does both).
 
 ### Changing ntwk or Theater with it
 
