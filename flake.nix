@@ -59,7 +59,20 @@
           };
           wasms = ntwkPkgs.default;
         in
-        {
+        rec {
+          # The app without its host, for another to run it (keeper): its root, agents-app.wasm; the
+          # packages that spawns, each by its file's name; and the manifest its node runs with, which
+          # its setup takes. No binary, so no check that Cargo.lock has the same ntwk
+          app = pkgs.runCommand "ntwk-agents-app" { nativeBuildInputs = [ ntwkPkgs.ntwk-compose ]; } ''
+            mkdir $out
+            cp ${wasm "app"}/agents_app.wasm $out/agents-app.wasm
+            cp ${wasm "runner"}/agent_runner.wasm $out/agent-runner.wasm
+            cp ${wasms}/ntwk-node.wasm $out/
+            cp ${ntwk}/node/manifest.toml $out/ntwk-node.toml
+            ntwk-compose -o $out/agent-core.wasm ${wasm "core"}/agent_core.wasm \
+              ${wasm "rules"}/agent_rules.wasm ${wasms}/ntwk-sync.wasm ${wasms}/ntwk-client.wasm
+          '';
+
           default =
             if mismatch != "" then throw mismatch else
             pkgs.rustPlatform.buildRustPackage {
@@ -70,7 +83,7 @@
                 fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ];
               };
               cargoLock = vendored ./Cargo.lock;
-              nativeBuildInputs = [ pkgs.pkg-config ntwkPkgs.ntwk-compose ];
+              nativeBuildInputs = [ pkgs.pkg-config ];
               # nixpkgs has aws-lc-sys and zstd-sys use the system's
               buildInputs = [ pkgs.aws-lc pkgs.zstd ];
               # ntwk-host and ntwk-syncer embed the node and the syncer from here
@@ -78,11 +91,9 @@
               # where src/runtime.rs embeds the actors from
               preBuild = ''
                 out_dir=target/wasm32-unknown-unknown/release
-                install -Dm644 -t app/$out_dir ${wasm "app"}/agents_app.wasm
-                install -Dm644 -t runner/$out_dir ${wasm "runner"}/agent_runner.wasm
-                mkdir -p build
-                ntwk-compose -o build/agent-core.wasm ${wasm "core"}/agent_core.wasm \
-                  ${wasm "rules"}/agent_rules.wasm ${wasms}/ntwk-sync.wasm ${wasms}/ntwk-client.wasm
+                install -Dm644 ${app}/agents-app.wasm app/$out_dir/agents_app.wasm
+                install -Dm644 ${app}/agent-runner.wasm runner/$out_dir/agent_runner.wasm
+                install -Dm644 -t build ${app}/agent-core.wasm
               '';
               # the tests run tmux, and talk over loopback
               doCheck = false;
