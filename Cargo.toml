@@ -14,22 +14,22 @@ name = "ntwk-agents"
 path = "src/main.rs"
 
 [dependencies]
-ntwk-host = { path = "../ntwk/host" }
-theater-native = { path = "../theater/crates/theater-native" }
-theater-handler-self = { path = "../theater/crates/theater-handler-self" }
-theater-handler-message-server = { path = "../theater/crates/theater-handler-message-server" }
-theater-handler-rpc = { path = "../theater/crates/theater-handler-rpc" }
-theater-handler-keys = { path = "../theater/crates/theater-handler-keys" }
-theater-handler-random = { path = "../theater/crates/theater-handler-random" }
-theater-handler-lifecycle = { path = "../theater/crates/theater-handler-lifecycle" }
-theater-handler-filesystem = { path = "../theater/crates/theater-handler-filesystem" }
-theater-handler-tcp = { path = "../theater/crates/theater-handler-tcp" }
-theater-handler-runtime = { path = "../theater/crates/theater-handler-runtime" }
-theater-handler-process = { path = "../theater/crates/theater-handler-process" }
+ntwk-host = { git = "https://github.com/colinrozzi/ntwk", rev = "af7e2a94070119464f913fc65b4ac6c4d7db7251" }
+theater-native = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+theater-handler-self = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+theater-handler-message-server = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+theater-handler-rpc = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+theater-handler-keys = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+theater-handler-random = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+theater-handler-lifecycle = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+theater-handler-filesystem = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+theater-handler-tcp = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+theater-handler-runtime = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+theater-handler-process = { git = "https://github.com/colinrozzi/theater", branch = "main" }
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-ntwk-syncer = { path = "../ntwk/syncer" }
+ntwk-syncer = { git = "https://github.com/colinrozzi/ntwk", rev = "af7e2a94070119464f913fc65b4ac6c4d7db7251" }
 
 [dev-dependencies]
 serde_json = "1"
