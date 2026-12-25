@@ -22,6 +22,8 @@ pack_types!(file = "app.pact");
 
 #[import(module = "theater:simple/self", name = "log")]
 fn log(msg: String);
+#[import(module = "theater:simple/self", name = "panic")]
+fn die(reason: String) -> Result<(), String>;
 
 #[import(module = "theater:simple/rpc", name = "call")]
 fn rpc_call(actor_id: String, function: String, params: Value, options: Value) -> Value;
@@ -279,7 +281,12 @@ fn handle_actor_event(subject: String, event_type: String, _data: Vec<u8>) -> Va
     match kind {
         Some(kind) if !expected => {
             log(format!("agents-app: {} ({:?}): {}", &subject[..8.min(subject.len())], kind, event_type));
-            unit(restart(kind))
+            let r = restart(kind);
+            if let Err(e) = &r {
+                // an app without one of its actors isn't up, so it shouldn't look like it
+                let _ = die(e.clone());
+            }
+            unit(r)
         }
         _ => unit(Ok(())),
     }

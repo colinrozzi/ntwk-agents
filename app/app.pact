@@ -7,8 +7,9 @@
 //     └── agent-runner   (runner/manifest.toml), on a runner: given the core
 //
 // It monitors each child. When one ends, it starts it again, and what depends on it after it: a
-// new node means a new core, and a new core a new runner. It passes its host's peer calls to
-// whichever core is running, and its ticks to the runner too.
+// new node means a new core, and a new core a new runner. If it can't, or has too often, it panics:
+// without one of them it isn't the app, and whoever keeps it up can start it afresh. It passes its
+// host's peer calls to whichever core is running, and its ticks to the runner too.
 
 variant spawn-failure {
     bad-manifest(string),
@@ -38,6 +39,7 @@ imports {
     theater:simple/self {
         log: func(msg: string),
         self: func() -> string,
+        panic: func(reason: string) -> result<_, string>,
     }
     theater:simple/rpc {
         call: func(actor-id: string, function: string, params: value, options: value) -> value,
