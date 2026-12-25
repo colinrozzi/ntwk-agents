@@ -8,13 +8,15 @@
 //
 // and an agent's, whose events are (each by whom):
 //
-//   kind agent\nname <name>\nrunner <key>\nrun <kind>\ndir <dir>\n[repos <repo> ...\nbase <ref>\n]nonce <n>\n\n<prompt>
+//   kind agent\nname <name>\nrunner <key>\nrun <kind>\ndir <dir>\n[repos <repo> ...\nbase <ref>\n][for <id>\n]nonce <n>\n\n<prompt>
 //                                               the genesis, by you: start an agent. <kind> is
 //                                               claude-code (the prompt is its first message)
 //                                               or command (the prompt is the command line).
 //                                               With repos (full paths), it works in a
 //                                               workspace of its own: a worktree of each, from
-//                                               <ref>, on a branch of its own; else in <dir>
+//                                               <ref>, on a branch of its own; else in <dir>.
+//                                               <id>: what it's for, a ticket of ntwk-tickets
+//                                               (these rules only keep it)
 //   kind running\nsession <session>\n[workspace <dir>\nbranch <branch>\n]
 //                                               by its runner: it's running; attach to <session>
 //   kind activity\nis <working|idle|waiting>\n[note <note>\n]
@@ -62,6 +64,8 @@ record agent {
     // once running: the workspace, and its branch
     workspace: string,
     branch: string,
+    // what it's for: an id (a ticket's), or ""
+    for: string,
     // its workspace's removal: "", asked, asked force, done, or kept: <why>
     clean: string,
     // how many times its removal has been asked for
@@ -153,8 +157,8 @@ exports {
     ntwk:agents/rules.me: func() -> string,
     ntwk:agents/rules.agents: func() -> list<agent>,
     ntwk:agents/rules.runners: func() -> list<runner>,
-    // start an agent: answers its id
-    ntwk:agents/rules.start: func(name: string, runner: string, run: string, dir: string, prompt: string, repos: list<string>, base: string) -> result<string, string>,
+    // start an agent, for a ticket (its id) or "": answers its id
+    ntwk:agents/rules.start: func(name: string, runner: string, run: string, dir: string, prompt: string, repos: list<string>, base: string, for: string) -> result<string, string>,
     ntwk:agents/rules.stop: func(agent: string) -> result<string, string>,
     // remove an ended agent's workspace
     ntwk:agents/rules.clean: func(agent: string, force: bool) -> result<string, string>,

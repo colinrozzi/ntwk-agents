@@ -40,6 +40,7 @@ ntwk-agents ls [--json]                             # every field of each agent
 ntwk-agents start fixer ~/work/thing fix the failing test
 ntwk-agents run --runner mini tests ~/work/thing cargo test
 ntwk-agents work flake ~/work/theater@main fix the flake
+ntwk-agents work --ticket t-3f9a2c timer ~/work/ntwk@main      # see From a ticket
 ntwk-agents stop fixer
 ntwk-agents clean flake [force]
 ```
@@ -61,6 +62,40 @@ A node store is one process's at a time, so each home is locked while it's in us
 on one is refused). Each command, and a second terminal, takes the first free home in
 `~/.local/share/ntwk-agents/spare/`, and leaves it for the next, which then only has to catch up.
 Commands aren't listed in `$NTWK_PEERS/agents`: they connect to the others.
+
+### From a ticket
+
+```sh
+ntwk-agents work --ticket t-3f9a2c [--runner <r>] timer ~/work/ntwk@main mind the tests
+```
+
+hands a ticket of ntwk-tickets (tickets on ntwk, not public yet) to an agent. The apps don't talk to
+each other: this runs the `ntwk-tickets` on your PATH (or `$NTWK_TICKETS`), as you.
+
+1. It reads the ticket (`show --json`). The agent's first message is its title, body and comments,
+   then the prompt, then how to report back. tmux takes 16K of command, so a longer ticket is cut to
+   fit, and the message says how to read the rest.
+2. It adds the runner's key to the ticket's project, if it isn't a member, and says so. A runner has
+   to be one to write there. This does it, rather than ask you to, as you're the one who may, and
+   giving that runner the ticket is what you've just asked for; your runners' machines sync your
+   projects already, so it shows them nothing new.
+3. It starts the agent, whose start says `for <ticket id>`. That's part of its genesis, so it can't
+   change; `ls` shows it, and in `ls --json` it's `for`.
+4. Once it's running, it links `agent:<id>` on the ticket, makes it `in-progress` and assigns the
+   runner's key. An agent that didn't start leaves the ticket as it was. If the ticket can't be
+   written, the agent stays, and stderr has the commands still to run.
+
+**Who signs.** Those three are the handing over, which you do, so they're signed by you: a ticket
+takes a status or an assignee only from its reporter or its assignee (if you're neither, no agent is
+started), and a runner's key is only on its own machine, which may not be this one. What the agent
+says is signed by its runner: `ntwk-tickets comment --as runner`, and `link --as runner`.
+
+**Reporting back** is the agent's to do, with those two commands, which its first message gives it.
+It knows when it's done, what came of it and where its PR is. The runner knows only that it's idle, which
+it may be for days without ending, and would have to write to another app. So an agent that dies
+says nothing on the ticket, but its own record says how it ended. It needs `ntwk-tickets` on its
+runner's PATH, or `$NTWK_TICKETS`. The message tells it to leave the ticket's status to you, and `--as runner`
+can't set one.
 
 ### What an agent is doing
 
@@ -184,7 +219,7 @@ core/    the agent core's entry: composed with agent-rules, ntwk-sync and ntwk-c
 runner/  the runner: reconciles the agents that name it with its tmux sessions, each tick
 app/     the root actor: the tree above, and restarts; it dies if it gives up on a child
 src/     the host: runtime.rs (the runtime and the root), lib.rs (App), main.rs (runner, terminal),
-         oneshot.rs (one command at a time)
+         oneshot.rs (one command at a time), ticket.rs (`work --ticket`)
 tests/   agents.rs: a front end and a runner, with real tmux on a socket of the test's own;
          commands.rs: the one-shot commands, as processes, against such a runner;
          restarts.rs: the root's restarts, and giving up
@@ -198,7 +233,7 @@ interface (for now, Claude Code's UI in a tmux session).
 
 | event | written by | says |
 |---|---|---|
-| `agent` (the genesis) | you | name, runner (a key), what it runs (`claude-code` or `command`), directory or repos and base, prompt |
+| `agent` (the genesis) | you | name, runner (a key), what it runs (`claude-code` or `command`), directory or repos and base, prompt; what it's `for`, if anything (a ticket's id) |
 | `running` | the runner | its tmux session: how to attach; with repos, its workspace and branch |
 | `activity` | the runner, when it changes | what it's doing: `working`, `idle` or `waiting`, and a short note (its result, or what it's waiting for) |
 | `stop` | whoever started it | stop it |

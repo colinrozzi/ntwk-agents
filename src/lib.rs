@@ -49,6 +49,8 @@ pub struct Agent {
     /// once running: its workspace, and the branch it works on there
     pub workspace: String,
     pub branch: String,
+    /// what it's for, by id (a ticket of ntwk-tickets), or empty
+    pub r#for: String,
     /// its workspace's removal: "", asked, asked force, done, or kept: <why>
     pub clean: String,
     /// how many times its workspace's removal has been asked for
@@ -259,6 +261,7 @@ impl App {
                 base: string(field(a, "base")),
                 workspace: string(field(a, "workspace")),
                 branch: string(field(a, "branch")),
+                r#for: string(field(a, "for")),
                 clean: string(field(a, "clean")),
                 cleans: if let Some(Value::U32(n)) = field(a, "cleans") { *n } else { 0 },
             })
@@ -273,17 +276,23 @@ impl App {
     /// Start an agent on a runner: `run` is claude-code (the prompt its first message) or command
     /// (the prompt its command line). Answers its id
     pub async fn start(&self, name: &str, runner: &str, run: &str, dir: &str, prompt: &str) -> Result<String, String> {
-        self.call("start", vec![s(name), s(runner), s(run), s(dir), s(prompt), list(&[]), s("")]).await.map(text)
+        self.call("start", vec![s(name), s(runner), s(run), s(dir), s(prompt), list(&[]), s(""), s("")]).await.map(text)
     }
 
     /// Start an agent in a workspace of its own: a worktree of each repo (full paths), from `base`
     /// (empty: each repo's HEAD), on a branch of its own, side by side as the repos are. It starts
     /// in the first. Answers its id
     pub async fn start_in(&self, name: &str, runner: &str, run: &str, repos: &[String], base: &str, prompt: &str) -> Result<String, String> {
+        self.start_for("", name, runner, run, repos, base, prompt).await
+    }
+
+    /// The same, for a ticket (its id), which the agent's start then says for good
+    #[allow(clippy::too_many_arguments)]
+    pub async fn start_for(&self, ticket: &str, name: &str, runner: &str, run: &str, repos: &[String], base: &str, prompt: &str) -> Result<String, String> {
         if repos.is_empty() {
             return Err("a workspace needs a repo".to_string());
         }
-        self.call("start", vec![s(name), s(runner), s(run), s(""), s(prompt), list(repos), s(base)]).await.map(text)
+        self.call("start", vec![s(name), s(runner), s(run), s(""), s(prompt), list(repos), s(base), s(ticket)]).await.map(text)
     }
 
     /// Remove an ended agent's workspace. Unless forced, its runner keeps it if that would lose

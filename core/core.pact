@@ -37,6 +37,8 @@ record agent {
     // once running: the workspace, and its branch
     workspace: string,
     branch: string,
+    // what it's for: an id (a ticket's), or ""
+    for: string,
     // its workspace's removal: "", asked, asked force, done, or kept: <why>
     clean: string,
     // how many times its removal has been asked for
@@ -108,7 +110,7 @@ imports {
         me: func() -> string,
         agents: func() -> list<agent>,
         runners: func() -> list<runner>,
-        start: func(name: string, runner: string, run: string, dir: string, prompt: string, repos: list<string>, base: string) -> result<string, string>,
+        start: func(name: string, runner: string, run: string, dir: string, prompt: string, repos: list<string>, base: string, for: string) -> result<string, string>,
         stop: func(agent: string) -> result<string, string>,
         clean: func(agent: string, force: bool) -> result<string, string>,
         announce: func(name: string) -> result<string, string>,
@@ -135,7 +137,7 @@ exports {
     ntwk:agents/core.me: func() -> result<string, string>,
     ntwk:agents/core.agents: func() -> result<list<agent>, string>,
     ntwk:agents/core.runners: func() -> result<list<runner>, string>,
-    ntwk:agents/core.start: func(name: string, runner: string, run: string, dir: string, prompt: string, repos: list<string>, base: string) -> result<string, string>,
+    ntwk:agents/core.start: func(name: string, runner: string, run: string, dir: string, prompt: string, repos: list<string>, base: string, for: string) -> result<string, string>,
     ntwk:agents/core.stop: func(agent: string) -> result<string, string>,
     ntwk:agents/core.clean: func(agent: string, force: bool) -> result<string, string>,
     // for a runner (whose app holds the key ntwk-runner)

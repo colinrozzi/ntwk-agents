@@ -16,6 +16,7 @@
 //! here.
 
 mod oneshot;
+mod ticket;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -33,6 +34,8 @@ const USAGE: &str = "usage: ntwk-agents runner [--name <name>] [--workspaces <di
          start [--runner <runner>] <name> <dir> [prompt...]
          run [--runner <runner>] <name> <dir> <command...>
          work [--runner <runner>] <name> <repo>[,<repo>...][@<base>] [prompt...]
+         work --ticket <ticket> [--runner <runner>] <name> <repo>[,<repo>...][@<base>] [prompt...]
+                                             a ticket of ntwk-tickets as its brief, with the prompt
          stop <name>
          clean <name> [force]
        each with [--timeout <seconds>] (60). Options go before a prompt or command. <name> may
@@ -187,13 +190,16 @@ fn describe(a: &Agent) -> String {
     d
 }
 
+/// Where it works, and what for
 fn where_(a: &Agent) -> String {
-    if a.repos.is_empty() {
+    let what_for = if a.r#for.is_empty() { String::new() } else { format!(" for {}", &a.r#for[..12]) };
+    let place = if a.repos.is_empty() {
         a.dir.clone()
     } else {
         let names: Vec<&str> = a.repos.iter().map(|r| r.rsplit('/').next().unwrap_or(r)).collect();
         format!("{}@{}", names.join(","), if a.base.is_empty() { "HEAD" } else { &a.base })
-    }
+    };
+    place + &what_for
 }
 
 fn runner_args(args: &[&str]) -> Result<(String, Option<PathBuf>), String> {

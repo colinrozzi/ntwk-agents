@@ -53,7 +53,7 @@ fn rules_agents() -> Value;
 #[import(module = "ntwk:agents/rules", name = "runners")]
 fn rules_runners() -> Value;
 #[import(module = "ntwk:agents/rules", name = "start")]
-fn rules_start(name: String, runner: String, run: String, dir: String, prompt: String, repos: Vec<String>, base: String) -> Result<String, String>;
+fn rules_start(name: String, runner: String, run: String, dir: String, prompt: String, repos: Vec<String>, base: String, what_for: String) -> Result<String, String>;
 #[import(module = "ntwk:agents/rules", name = "clean")]
 fn rules_clean(agent: String, force: bool) -> Result<String, String>;
 #[import(module = "ntwk:agents/rules", name = "cleaned")]
@@ -229,8 +229,8 @@ fn runners() -> Value {
 }
 
 #[export(name = "ntwk:agents/core.start")]
-fn start(name: String, runner: String, run: String, dir: String, prompt: String, repos: Vec<String>, base: String) -> Value {
-    string(ready().and_then(|_| rules_start(name, runner, run, dir, prompt, repos, base)))
+fn start(name: String, runner: String, run: String, dir: String, prompt: String, repos: Vec<String>, base: String, what_for: String) -> Value {
+    string(ready().and_then(|_| rules_start(name, runner, run, dir, prompt, repos, base, what_for)))
 }
 
 #[export(name = "ntwk:agents/core.clean")]

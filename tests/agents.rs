@@ -263,6 +263,23 @@ async fn a_workspace_from_a_base_that_isnt_there_is_refused() {
     until(&p.front, &id, "ended").await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_an_agent_is_for_is_kept_on_every_node_and_is_an_id() {
+    let keys = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let p = pair_in(keys.path(), "for", None).await;
+    let rs = repos(work.path());
+    let ticket = "3f".repeat(32);
+    let id = p.front.start_for(&ticket, "fixer", &p.key, "command", &rs, "", "true").await.unwrap();
+    assert_eq!(until(&p.front, &id, "ended").await.r#for, ticket);
+    assert_eq!(until(&p.runner, &id, "ended").await.r#for, ticket);
+    // most are for nothing in particular, whatever their prompt says
+    let id = p.front.start_in("other", &p.key, "command", &rs, "", &format!("true for {ticket}")).await.unwrap();
+    assert_eq!(until(&p.front, &id, "ended").await.r#for, "");
+    let short = p.front.start_for("t-3f3f3f", "x", &p.key, "command", &rs, "", "true").await;
+    assert!(short.unwrap_err().contains("64 hex"));
+}
+
 /// Wait until the agent's workspace has been cleaned, or kept
 async fn until_clean(app: &App, id: &str) -> Agent {
     let mut last = None;

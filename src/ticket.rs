@@ -1,0 +1,215 @@
+//! `work --ticket`: an agent whose brief is a ticket of ntwk-tickets.
+//!
+//! The two apps don't know each other: this runs `ntwk-tickets` as anyone would, to read the ticket
+//! and to write on it, and the agent does too, to report back. What's written here (the runner added
+//! to the project, the agent linked, `in-progress`, the runner assigned) is by the person handing the
+//! ticket over, so with their key: only a ticket's reporter or assignee may set the last two, and a
+//! runner's key is only on its own machine. What the agent then says is signed by its runner.
+
+use std::ffi::OsString;
+use std::io::ErrorKind;
+use std::time::Duration;
+
+use tokio::time::Instant;
+
+/// The most of a prompt, in bytes. The runner hands it to tmux, whose whole command is at most 16K,
+/// with about 3K of its own in it
+const MOST: usize = 12_000;
+
+/// ntwk-tickets, as a command
+pub struct Tickets {
+    program: OsString,
+    /// when each of its commands should have ended
+    until: Instant,
+}
+
+/// What `ntwk-tickets show --json` says of one, as much of it as matters here
+#[derive(serde::Deserialize)]
+pub struct Ticket {
+    pub id: String,
+    pub project: String,
+    pub project_id: String,
+    title: String,
+    body: String,
+    reporter: String,
+    assignee: Option<String>,
+    changes: Vec<Change>,
+}
+
+#[derive(serde::Deserialize)]
+struct Change {
+    author: String,
+    kind: String,
+    text: String,
+}
+
+#[derive(serde::Deserialize)]
+struct Project {
+    id: String,
+    members: Vec<String>,
+}
+
+impl Tickets {
+    /// `$NTWK_TICKETS`, or the one on PATH
+    pub fn new(timeout: Duration) -> Tickets {
+        let program = std::env::var_os("NTWK_TICKETS").filter(|p| !p.is_empty()).unwrap_or_else(|| "ntwk-tickets".into());
+        Tickets { program, until: Instant::now() + timeout }
+    }
+
+    /// Run one of its commands: its stdout
+    async fn run(&self, command: &str, args: &[&str]) -> Result<String, String> {
+        let left = self.until.saturating_duration_since(Instant::now()).as_secs().max(1).to_string();
+        let out = tokio::process::Command::new(&self.program).args([command, "--timeout", &left]).args(args).stdin(std::process::Stdio::null()).output().await.map_err(|e| {
+            let p = self.program.to_string_lossy();
+            match e.kind() {
+                ErrorKind::NotFound => format!("--ticket needs ntwk-tickets, and there's no {p}: put it on PATH, or say where it is in $NTWK_TICKETS"),
+                _ => format!("{p}: {e}"),
+            }
+        })?;
+        if out.status.success() {
+            return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+        }
+        let said = String::from_utf8_lossy(&out.stderr);
+        // the first line: what's after it is its usage
+        let why = said.lines().next().map(|l| l.trim_start_matches("ntwk-tickets: ")).filter(|l| !l.is_empty()).map_or(out.status.to_string(), String::from);
+        Err(format!("ntwk-tickets {command}: {why}"))
+    }
+
+    async fn json<T: serde::de::DeserializeOwned>(&self, command: &str, args: &[&str]) -> Result<T, String> {
+        let mut all = vec!["--json"];
+        all.extend(args);
+        serde_json::from_str(&self.run(command, &all).await?).map_err(|e| format!("ntwk-tickets {command} --json said something else than expected: {e}"))
+    }
+
+    pub async fn show(&self, name: &str) -> Result<Ticket, String> {
+        self.json("show", &[name]).await
+    }
+
+    /// Make a runner's key a member of the ticket's project, if it isn't: it signs what its agents
+    /// say there. Answers whether it was added
+    pub async fn admit(&self, t: &Ticket, runner: &str) -> Result<bool, String> {
+        let projects: Vec<Project> = self.json("projects", &[]).await?;
+        if projects.iter().any(|p| p.id == t.project_id && p.members.iter().any(|m| m == runner)) {
+            return Ok(false);
+        }
+        self.run("project", &["add", &t.project_id, runner]).await.map(|_| true)
+    }
+
+    pub async fn write(&self, w: &Write) -> Result<(), String> {
+        self.run(w.0, &[&w.1, &w.2]).await.map(|_| ())
+    }
+}
+
+/// A change to a ticket: a command, the ticket, and what it's given
+pub struct Write(&'static str, String, String);
+
+impl std::fmt::Display for Write {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "ntwk-tickets {} {} {}", self.0, self.1, self.2)
+    }
+}
+
+impl Ticket {
+    /// What to call it: longer than `show` does, so it's still its own when there are more tickets
+    fn name(&self) -> String {
+        format!("t-{}", self.id.get(..12).unwrap_or(&self.id))
+    }
+
+    /// Whether this key may hand it to someone (ntwk-tickets' rule for a status and an assignee)
+    pub fn run_by(&self, key: &str) -> Result<(), String> {
+        if self.reporter == key || self.assignee.as_deref() == Some(key) {
+            return Ok(());
+        }
+        Err(format!("{} isn't yours to hand to an agent: only its reporter and its assignee may", self.name()))
+    }
+
+    /// What to write on it once an agent has it. The assignment is last: whoever is its assignee,
+    /// and not its reporter, may write no status after that
+    pub fn handing_over(&self, agent: &str, runner: &str) -> Vec<Write> {
+        let w = |command, what: &str| Write(command, self.name(), what.to_string());
+        vec![w("link", &format!("agent:{agent}")), w("status", "in-progress"), w("assign", runner)]
+    }
+
+    /// An agent's first message: the ticket, what else it was given, and how to report back
+    pub fn brief(&self, more: &str) -> String {
+        let name = self.name();
+        let mut ticket = format!("# {}\n\nThis is ticket {name}, of the project {}. It's yours to do.\n", self.title, self.project);
+        if !self.body.trim().is_empty() {
+            ticket += &format!("\n{}\n", self.body.trim());
+        }
+        let comments: Vec<&Change> = self.changes.iter().filter(|c| c.kind == "comment").collect();
+        if !comments.is_empty() {
+            ticket += "\n## Comments on it\n";
+        }
+        for c in comments {
+            ticket += &format!("\n{} said:\n\n{}\n", c.author.get(..8).unwrap_or(&c.author), c.text.trim());
+        }
+        let mut rest = String::new();
+        if !more.trim().is_empty() {
+            rest += &format!("\n## And\n\n{}\n", more.trim());
+        }
+        rest += &format!(
+            "
+## Reporting back
+
+When you're done, or can't go on without a person, say so on the ticket: what you did, how you checked it, and what's left open. Link each PR, or the branch if there's none.
+
+    ntwk-tickets comment --as runner {name} 'what you have to say'
+    ntwk-tickets link --as runner {name} <the PR's URL, or repo@branch>
+
+`--as runner` signs it as the runner you're on, not as the person whose machine it is: never leave it out. If there's no ntwk-tickets on your PATH, $NTWK_TICKETS may say where it is. If you can't report there, say so in your last message.
+
+Leave the ticket's status and assignee alone: whether it's done is a person's call.
+"
+        );
+        let cut = format!("\n[It goes on: `ntwk-tickets show {name}` has all of it.]\n");
+        if ticket.len() + rest.len() > MOST {
+            let mut end = MOST.saturating_sub(rest.len() + cut.len()).min(ticket.len());
+            while !ticket.is_char_boundary(end) {
+                end -= 1;
+            }
+            ticket.truncate(end);
+            ticket += &cut;
+        }
+        // an argument can't hold a NUL, and a terminal shouldn't get the rest
+        (ticket + &rest).chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ticket(body: &str, comments: &[&str]) -> Ticket {
+        let change = |kind: &str, text: &str| Change { author: "ab".repeat(32), kind: kind.into(), text: text.into() };
+        let mut changes = vec![change("status", "open"), change("link", "https://example.com")];
+        changes.extend(comments.iter().map(|c| change("comment", c)));
+        Ticket { id: "3f9a2c".repeat(11)[..64].into(), project: "ntwk".into(), project_id: "cd".repeat(32), title: "Fix it".into(), body: body.into(), reporter: "aa".repeat(32), assignee: None, changes }
+    }
+
+    #[test]
+    fn a_brief_is_the_ticket_then_the_prompt_then_how_to_report() {
+        let b = ticket("It's broken.", &["on Mondays", "\0and\x1b Tuesdays"]).brief("Mind the tests.");
+        let at = |x: &str| b.find(x).unwrap_or_else(|| panic!("no {x:?} in {b}"));
+        let order = ["# Fix it", "It's broken.", "abababab said:\n\non Mondays", "and Tuesdays", "Mind the tests.", "ntwk-tickets comment --as runner t-3f9a2c3f9a2c "].map(at);
+        assert!(order.is_sorted(), "{b}");
+        assert!(!b.contains("example.com") && !b.contains("It goes on"), "{b}");
+        let bare = ticket("", &[]).brief("");
+        assert!(!bare.contains("## Comments") && !bare.contains("## And"), "{bare}");
+    }
+
+    #[test]
+    fn a_long_ticket_is_cut_to_what_tmux_takes_and_says_so() {
+        let b = ticket(&"é".repeat(20_000), &["the end"]).brief("Mind the tests.");
+        assert!(b.len() <= MOST && b.len() > MOST - 10, "{}", b.len());
+        assert!(b.contains("`ntwk-tickets show t-3f9a2c3f9a2c` has all of it") && b.contains("Mind the tests.") && b.contains("--as runner"));
+    }
+
+    #[test]
+    fn only_who_runs_a_ticket_hands_it_over() {
+        let mut t = ticket("", &[]);
+        assert!(t.run_by(&"aa".repeat(32)).is_ok() && t.run_by(&"bb".repeat(32)).is_err());
+        t.assignee = Some("bb".repeat(32));
+        assert!(t.run_by(&"aa".repeat(32)).is_ok() && t.run_by(&"bb".repeat(32)).is_ok());
+    }
+}
