@@ -46,7 +46,7 @@ impl Drop for Server {
 /// A runner on the server's socket, which is its own front end too. Answers its key
 async fn runner(home: &Path, keys: &Path, server: &Server) -> (App, String) {
     let options = RunnerOptions { name: "test".into(), socket: Some(server.0.clone()), workspaces: None };
-    let app = App::run(Options { home: home.into(), keys: keys.into(), sync: ntwk_syncer::free_address().unwrap(), runner: Some(options), peers_dir: None }).await.unwrap();
+    let app = App::run(Options { home: home.into(), keys: keys.into(), sync: ntwk_syncer::free_address().unwrap(), runner: Some(options), peers_dir: None, as_coordinator: false }).await.unwrap();
     for _ in 0..150 {
         if let Some(r) = app.runners().await.unwrap().first() {
             return (app, r.key.clone());
@@ -127,7 +127,7 @@ async fn only_its_runner_says_what_an_agent_is_doing() {
     let (home, home2, keys, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let server = Server::new("who");
     let (app, key) = runner(home.path(), keys.path(), &server).await;
-    let front = App::run(Options { home: home2.path().into(), keys: keys.path().into(), sync: ntwk_syncer::free_address().unwrap(), runner: None, peers_dir: None }).await.unwrap();
+    let front = App::run(Options { home: home2.path().into(), keys: keys.path().into(), sync: ntwk_syncer::free_address().unwrap(), runner: None, peers_dir: None, as_coordinator: false }).await.unwrap();
     front.add_peer(app.listen()).await.unwrap();
     let id = app.start("quiet", &key, "command", &dir.path().to_string_lossy(), "sleep 300").await.unwrap();
     until(&front, &id, "running", 20, |a| a.status == "running").await;

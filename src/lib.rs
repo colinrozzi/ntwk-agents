@@ -86,12 +86,16 @@ pub struct Options {
     pub runner: Option<RunnerOptions>,
     /// where the cores on this machine list themselves (none: not listed, and finding no one)
     pub peers_dir: Option<PathBuf>,
+    /// to sign what's written as the agent that coordinates the others for you, with its own key
+    /// (`ntwk-coordinator`, made if there's none yet). The node is still yours, and syncs as you.
+    /// Not for a runner, which writes as itself
+    pub as_coordinator: bool,
 }
 
 impl Options {
     /// Not a runner, your keys, listed in [`default_peers_dir`]
     pub fn new(home: impl Into<PathBuf>, sync: String) -> Self {
-        Options { home: home.into(), keys: ntwk_host::default_keys(), sync, runner: None, peers_dir: Some(default_peers_dir()) }
+        Options { home: home.into(), keys: ntwk_host::default_keys(), sync, runner: None, peers_dir: Some(default_peers_dir()), as_coordinator: false }
     }
 }
 
@@ -149,6 +153,7 @@ pub struct App {
     runtime: runtime::Runtime,
     root: ActorHandle,
     key: String,
+    writer: String,
     sync: String,
     _discovery: ntwk_syncer::Discovery,
     _looking: Option<Task>,
@@ -183,6 +188,9 @@ impl App {
     }
 
     async fn run_locked(opts: Options, lock: File, logs: bool) -> Result<App, String> {
+        if opts.as_coordinator && opts.runner.is_some() {
+            return Err("a runner writes as itself, not as the coordinator".to_string());
+        }
         let home = std::fs::canonicalize({
             std::fs::create_dir_all(&opts.home).map_err(|e| format!("{}: {e}", opts.home.display()))?;
             &opts.home
@@ -190,12 +198,17 @@ impl App {
         .map_err(|e| e.to_string())?;
         let listen = vec![opts.sync.clone()];
         let runtime = runtime::start(&home, &opts.keys, listen.clone(), logs)?;
-        let root = runtime.spawn_root(&home, listen, opts.runner.is_some()).await?;
+        let root = runtime.spawn_root(&home, listen, opts.runner.is_some(), opts.as_coordinator).await?;
         let (name, socket, workspaces) = match &opts.runner {
             Some(r) => (r.name.clone(), r.socket.clone().unwrap_or_default(), r.workspaces.as_ref().map(|w| w.to_string_lossy().into_owned()).unwrap_or_default()),
             None => (String::new(), String::new(), String::new()),
         };
-        runtime::call(&root, "ntwk:agents/app.setup", vec![s(&home.to_string_lossy()), s(&opts.sync), s(&name), s(&socket), s(&workspaces), s(ntwk_host::NODE_MANIFEST)]).await?;
+        let (at, sync, node) = (s(&home.to_string_lossy()), s(&opts.sync), s(ntwk_host::NODE_MANIFEST));
+        if opts.as_coordinator {
+            runtime::call(&root, "ntwk:agents/app.setup-as-coordinator", vec![at, sync, node]).await?;
+        } else {
+            runtime::call(&root, "ntwk:agents/app.setup", vec![at, sync, s(&name), s(&socket), s(&workspaces), node]).await?;
+        }
         let unlisted = opts.sync.ends_with(":0");
         let list_in = if unlisted { None } else { opts.peers_dir.clone() };
         let discovery = ntwk_syncer::discover(root.clone(), "ntwk:agents/peers", opts.sync.clone(), list_in)?;
@@ -213,8 +226,9 @@ impl App {
             }
             None => None,
         };
-        let mut app = App { runtime, root, key: String::new(), sync: opts.sync, _discovery: discovery, _looking: looking, _lock: lock };
+        let mut app = App { runtime, root, key: String::new(), writer: String::new(), sync: opts.sync, _discovery: discovery, _looking: looking, _lock: lock };
         app.key = text(app.call("me", vec![]).await?);
+        app.writer = text(app.call("writer", vec![]).await?);
         Ok(app)
     }
 
@@ -230,9 +244,14 @@ impl App {
         ntwk_host::call(&core, &format!("ntwk:agents/core.{f}"), args).await
     }
 
-    /// My key: who I write as, and how my nodes know each other
+    /// My key: how my nodes know each other, and who I write as (but see [`App::writer`])
     pub fn key(&self) -> &str {
         &self.key
+    }
+
+    /// The key that signs what's written: mine, or the coordinator's
+    pub fn writer(&self) -> &str {
+        &self.writer
     }
 
     /// Where it syncs

@@ -52,6 +52,8 @@ ntwk-agents clean flake [force]
   ended with anything but `exited 0`, a workspace was kept, no such agent); 2 wrong arguments; 124
   timed out. The answer is on stdout, everything else on stderr.
 - Options go before a prompt or command, which is taken as it is (`--` ends them).
+- `--as coordinator`, on any of them, has the agent that coordinates the others for you sign, not you:
+  see Who signs.
 - An agent goes by its name, its session (`fixer-1a2b3c`), or the start of its id. If more than one
   that could be stopped (or cleaned) has the name, nothing is done.
 - With no runner or terminal up on this machine, nothing is asked for, so nothing is left to happen
@@ -90,6 +92,14 @@ takes a status or an assignee only from its reporter, its owner (whose runner op
 (if you're none of them, no agent is started), and a runner's key is only on its own machine, which may not be this one. What the agent
 says is signed by its runner: `ntwk-tickets comment --as runner`, `link --as runner`, and `new --as
 runner` for a ticket of something else it found.
+
+**`--as coordinator`** is for the agent that runs the others for you, so what it does isn't taken for yours.
+It signs with a key of its own, `$NTWK_KEYS/ntwk-coordinator.key`, made on first use, and the same one
+ntwk-tickets has. `work --as coordinator --ticket` signs the handing over with it too, so it has to be a
+member of the ticket's project (`ntwk-tickets project add`), and the ticket's reporter or assignee (a
+ticket a runner opened has you as its owner, not the coordinator).
+The node is still yours, and syncs as you. Only whoever started an agent may stop or clean it, so one the
+coordinator started takes `--as coordinator`, and one you started can't be stopped with it.
 
 **Reporting back** is the agent's to do, with those commands, which its first message gives it.
 It knows when it's done, what came of it and where its PR is. The runner knows only that it's idle, which
@@ -234,7 +244,7 @@ interface (for now, Claude Code's UI in a tmux session).
 
 | event | written by | says |
 |---|---|---|
-| `agent` (the genesis) | you | name, runner (a key), what it runs (`claude-code` or `command`), directory or repos and base, prompt; what it's `for`, if anything (a ticket's id) |
+| `agent` (the genesis) | you, or your coordinator | name, runner (a key), what it runs (`claude-code` or `command`), directory or repos and base, prompt; what it's `for`, if anything (a ticket's id) |
 | `running` | the runner | its tmux session: how to attach; with repos, its workspace and branch |
 | `activity` | the runner, when it changes | what it's doing: `working`, `idle` or `waiting`, and a short note (its result, or what it's waiting for) |
 | `stop` | whoever started it | stop it |

@@ -50,6 +50,8 @@ fn notification(message: Vec<u8>) -> Value;
 const KEY: &str = "ntwk-me";
 /// A runner's own key: what it writes with
 const RUNNER_KEY: &str = "ntwk-runner";
+/// The key of the agent that coordinates the others for me: what it writes with
+const COORDINATOR_KEY: &str = "ntwk-coordinator";
 /// The most parents an event names
 const MAX_PARENTS: usize = 16;
 /// What an agent can be doing
@@ -247,7 +249,10 @@ impl Machine {
 }
 
 struct State {
+    /// my key: my nodes know each other by it, whoever signs
     me: String,
+    /// the coordinator's key, if what I'd write here is signed with that
+    coordinator: Option<String>,
     /// my runner key, once announced as a runner
     runner: String,
     machines: BTreeMap<String, Machine>,
@@ -421,9 +426,15 @@ fn heads(agent: &str, what: &str) -> Result<Vec<String>, String> {
             _ if a.why.is_some() => return Err("it has ended".to_string()),
             _ => {}
         }
-        let allowed = if by_author { a.author == st.me } else { !st.runner.is_empty() && a.runner == st.runner };
+        let writer = st.coordinator.as_ref().unwrap_or(&st.me);
+        let allowed = if by_author { a.author == *writer } else { !st.runner.is_empty() && a.runner == st.runner };
         if !allowed {
-            return Err(if by_author { "you didn't start it".to_string() } else { "it isn't this runner's".to_string() });
+            return Err(match (by_author, &st.coordinator) {
+                (true, None) => "you didn't start it (if the coordinator did, it's for `--as coordinator`)",
+                (true, Some(_)) => "the coordinator didn't start it",
+                (false, _) => "it isn't this runner's",
+            }
+            .to_string());
         }
         Ok(m.heads.iter().take(MAX_PARENTS).cloned().collect())
     })
@@ -436,7 +447,7 @@ fn setup(node: String, watcher: String) -> Value {
     string((|| {
         node_use(node)?;
         let me = node_key(KEY.to_string())?;
-        STATE.set(State { me: me.clone(), runner: String::new(), machines: BTreeMap::new(), early: BTreeMap::new() });
+        STATE.set(State { me: me.clone(), coordinator: None, runner: String::new(), machines: BTreeMap::new(), early: BTreeMap::new() });
         // every event from the first: the machines, and the ones still to come
         let every = Value::Option { inner_type: ValueType::List(Box::new(ValueType::String)), value: None };
         let since = Value::Option { inner_type: ValueType::U64, value: Some(Box::new(Value::U64(0))) };
@@ -456,6 +467,36 @@ fn my_key() -> String {
 #[export(name = "ntwk:agents/rules.me")]
 fn me() -> String {
     my_key()
+}
+
+/// Sign what I'd write with the coordinator's key from now on, made if there's none yet
+#[export(name = "ntwk:agents/rules.as-coordinator")]
+fn as_coordinator() -> Value {
+    string((|| {
+        set_up()?;
+        let key = node_key(COORDINATOR_KEY.to_string())?;
+        STATE.with_mut(|st| st.coordinator = Some(key.clone()));
+        Ok(key)
+    })())
+}
+
+/// Who writes: the coordinator, if it signs, or me
+#[export(name = "ntwk:agents/rules.writer")]
+fn writer() -> String {
+    if STATE.is_set() {
+        STATE.with(|st| st.coordinator.clone().unwrap_or_else(|| st.me.clone()))
+    } else {
+        String::new()
+    }
+}
+
+/// The key it's signed with, by name
+fn signer() -> &'static str {
+    if STATE.is_set() && STATE.with(|st| st.coordinator.is_some()) {
+        COORDINATOR_KEY
+    } else {
+        KEY
+    }
 }
 
 #[export(name = "ntwk:agents/rules.agents")]
@@ -517,7 +558,7 @@ fn start(name: String, runner: String, run: String, dir: String, prompt: String,
         if run == "command" && prompt.trim().is_empty() {
             return Err("a command agent needs its command".to_string());
         }
-        publish(KEY, None, Vec::new(), format!("kind agent\nname {}\nrunner {}\nrun {}\ndir {}\n{}{}nonce {:016x}\n\n{}", name, runner, run, dir, workspace, what_for, random_u64(), prompt))
+        publish(signer(), None, Vec::new(), format!("kind agent\nname {}\nrunner {}\nrun {}\ndir {}\n{}{}nonce {:016x}\n\n{}", name, runner, run, dir, workspace, what_for, random_u64(), prompt))
     })())
 }
 
@@ -525,7 +566,7 @@ fn start(name: String, runner: String, run: String, dir: String, prompt: String,
 fn stop(agent: String) -> Value {
     string((|| {
         let parents = heads(&agent, "stop")?;
-        publish(KEY, Some(&agent), parents, "kind stop\n".to_string())
+        publish(signer(), Some(&agent), parents, "kind stop\n".to_string())
     })())
 }
 
@@ -533,7 +574,7 @@ fn stop(agent: String) -> Value {
 fn clean(agent: String, force: bool) -> Value {
     string((|| {
         let parents = heads(&agent, "clean")?;
-        publish(KEY, Some(&agent), parents, format!("kind clean\nforce {}\n", if force { "yes" } else { "no" }))
+        publish(signer(), Some(&agent), parents, format!("kind clean\nforce {}\n", if force { "yes" } else { "no" }))
     })())
 }
 

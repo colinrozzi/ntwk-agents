@@ -3,8 +3,8 @@
 //! The two apps don't know each other: this runs `ntwk-tickets` as anyone would, to read the ticket
 //! and to write on it, and the agent does too, to report back. What's written here (the runner added
 //! to the project, the agent linked, `in-progress`, the runner assigned) is by the person handing the
-//! ticket over, so with their key: only a ticket's reporter, owner (whose runner opened it)
-//! or assignee may set the last two, and a
+//! ticket over, so with their key (or the coordinator's, for `work --as coordinator`): only a ticket's
+//! reporter, owner (whose runner opened it) or assignee may set the last two, and a
 //! runner's key is only on its own machine. What the agent then says is signed by its runner.
 
 use std::ffi::OsString;
@@ -22,7 +22,12 @@ pub struct Tickets {
     program: OsString,
     /// when each of its commands should have ended
     until: Instant,
+    /// what's written is signed by the coordinator
+    as_coordinator: bool,
 }
+
+/// The option that has ntwk-tickets sign as the coordinator
+const AS_COORDINATOR: [&str; 2] = ["--as", "coordinator"];
 
 /// What `ntwk-tickets show --json` says of one, as much of it as matters here
 #[derive(serde::Deserialize)]
@@ -55,9 +60,9 @@ struct Project {
 
 impl Tickets {
     /// `$NTWK_TICKETS`, or the one on PATH
-    pub fn new(timeout: Duration) -> Tickets {
+    pub fn new(timeout: Duration, as_coordinator: bool) -> Tickets {
         let program = std::env::var_os("NTWK_TICKETS").filter(|p| !p.is_empty()).unwrap_or_else(|| "ntwk-tickets".into());
-        Tickets { program, until: Instant::now() + timeout }
+        Tickets { program, until: Instant::now() + timeout, as_coordinator }
     }
 
     /// Run one of its commands: its stdout
@@ -96,20 +101,33 @@ impl Tickets {
         if projects.iter().any(|p| p.id == t.project_id && p.members.iter().any(|m| m == runner)) {
             return Ok(false);
         }
-        self.run("project", &["add", &t.project_id, runner]).await.map(|_| true)
+        self.sign("project", &["add", &t.project_id, runner]).await.map(|_| true)
     }
 
     pub async fn write(&self, w: &Write) -> Result<(), String> {
-        self.run(w.0, &[&w.1, &w.2]).await.map(|_| ())
+        self.sign(w.command, &[&w.ticket, &w.what]).await.map(|_| ())
+    }
+
+    /// Run a command that writes, signed by whoever hands the ticket over
+    async fn sign(&self, command: &str, args: &[&str]) -> Result<String, String> {
+        let mut all = if self.as_coordinator { AS_COORDINATOR.to_vec() } else { Vec::new() };
+        all.extend(args);
+        self.run(command, &all).await
     }
 }
 
 /// A change to a ticket: a command, the ticket, and what it's given
-pub struct Write(&'static str, String, String);
+pub struct Write {
+    command: &'static str,
+    ticket: String,
+    what: String,
+    as_coordinator: bool,
+}
 
 impl std::fmt::Display for Write {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "ntwk-tickets {} {} {}", self.0, self.1, self.2)
+        let signed = if self.as_coordinator { format!(" {}", AS_COORDINATOR.join(" ")) } else { String::new() };
+        write!(f, "ntwk-tickets {}{signed} {} {}", self.command, self.ticket, self.what)
     }
 }
 
@@ -129,8 +147,8 @@ impl Ticket {
 
     /// What to write on it once an agent has it. The assignment is last: whoever is its assignee,
     /// and not its reporter, may write no status after that
-    pub fn handing_over(&self, agent: &str, runner: &str) -> Vec<Write> {
-        let w = |command, what: &str| Write(command, self.name(), what.to_string());
+    pub fn handing_over(&self, agent: &str, runner: &str, as_coordinator: bool) -> Vec<Write> {
+        let w = |command, what: &str| Write { command, ticket: self.name(), what: what.to_string(), as_coordinator };
         vec![w("link", &format!("agent:{agent}")), w("status", "in-progress"), w("assign", runner)]
     }
 
