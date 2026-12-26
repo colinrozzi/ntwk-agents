@@ -33,6 +33,9 @@
 // events are applied in the order every node agrees on: by depth, then id. An agent's status
 // follows: starting, running, stopping (asked to stop), ended.
 //
+// What's by you is signed with my key, ntwk-me; or, by the agent that coordinates the others for me,
+// with its own, ntwk-coordinator (as-coordinator). Whoever started an agent is the one whose key did.
+//
 // For now one person: every machine syncs with the nodes of my own key (ntwk-me), and nothing
 // else.
 
@@ -155,6 +158,11 @@ exports {
     // once: the node, and the actor its watch tells (pass those messages to noted). Answers my key
     ntwk:agents/rules.setup: func(node: string, watcher: string) -> result<string, string>,
     ntwk:agents/rules.me: func() -> string,
+    // sign what I'd write with the key ntwk-coordinator from now on (if the app was given it), which
+    // is made if there's none: answers it
+    ntwk:agents/rules.as-coordinator: func() -> result<string, string>,
+    // the key that signs: the coordinator's then, or mine
+    ntwk:agents/rules.writer: func() -> string,
     ntwk:agents/rules.agents: func() -> list<agent>,
     ntwk:agents/rules.runners: func() -> list<runner>,
     // start an agent, for a ticket (its id) or "": answers its id

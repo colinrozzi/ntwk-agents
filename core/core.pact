@@ -108,6 +108,8 @@ imports {
     ntwk:agents/rules {
         setup: func(node: string, watcher: string) -> result<string, string>,
         me: func() -> string,
+        as-coordinator: func() -> result<string, string>,
+        writer: func() -> string,
         agents: func() -> list<agent>,
         runners: func() -> list<runner>,
         start: func(name: string, runner: string, run: string, dir: string, prompt: string, repos: list<string>, base: string, for: string) -> result<string, string>,
@@ -135,6 +137,8 @@ exports {
 
     // for front ends
     ntwk:agents/core.me: func() -> result<string, string>,
+    // the key that signs: mine, or the coordinator's
+    ntwk:agents/core.writer: func() -> result<string, string>,
     ntwk:agents/core.agents: func() -> result<list<agent>, string>,
     ntwk:agents/core.runners: func() -> result<list<runner>, string>,
     ntwk:agents/core.start: func(name: string, runner: string, run: string, dir: string, prompt: string, repos: list<string>, base: string, for: string) -> result<string, string>,
@@ -149,6 +153,8 @@ exports {
 
     // for its host: once, the node and where to listen for peers (answers my key); then peers
     ntwk:agents/peers.setup: func(node: string, listen: string) -> result<string, string>,
+    // after that: sign what I'd write with the key ntwk-coordinator, not mine (answers it)
+    ntwk:agents/peers.as-coordinator: func() -> result<string, string>,
     ntwk:agents/peers.add-peer: func(address: string) -> result<_, string>,
     ntwk:agents/peers.tick: func() -> result<_, string>,
     ntwk:agents/peers.status: func() -> result<string, string>,

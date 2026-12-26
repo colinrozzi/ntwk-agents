@@ -29,6 +29,8 @@ const POLL: Duration = Duration::from_millis(100);
 struct Args {
     runner: Option<String>,
     ticket: Option<String>,
+    /// signed by the agent that coordinates the others for you, not by you
+    as_coordinator: bool,
     json: bool,
     timeout: Duration,
     /// the command's arguments; for start, run and work the third on is the prompt or command
@@ -39,7 +41,7 @@ struct Args {
 /// is cargo's --json. `--` ends them, for a prompt that starts with one
 fn parse(command: &str, args: &[&str]) -> Result<Args, String> {
     let starts = matches!(command, "start" | "run" | "work");
-    let mut a = Args { runner: None, ticket: None, json: false, timeout: DEFAULT_TIMEOUT, words: Vec::new() };
+    let mut a = Args { runner: None, ticket: None, as_coordinator: false, json: false, timeout: DEFAULT_TIMEOUT, words: Vec::new() };
     let mut it = args.iter();
     let mut options = true;
     while let Some(&arg) = it.next() {
@@ -54,6 +56,10 @@ fn parse(command: &str, args: &[&str]) -> Result<Args, String> {
             "--json" if matches!(command, "runners" | "ls") => a.json = true,
             "--runner" if starts => a.runner = Some(value()?),
             "--ticket" if command == "work" => a.ticket = Some(value()?),
+            "--as" => match value()?.as_str() {
+                "coordinator" => a.as_coordinator = true,
+                who => return Err(format!("--as is coordinator, not {who}")),
+            },
             "--timeout" => {
                 let v = value()?;
                 a.timeout = v.parse().ok().filter(|n| *n > 0).map(Duration::from_secs).ok_or(format!("--timeout is a number of seconds, not {v}"))?;
@@ -103,7 +109,7 @@ pub async fn main(command: &str, args: &[&str]) -> ExitCode {
 
 async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<(), String> {
     let now = |what: String| *waiting.borrow_mut() = what;
-    let tickets = Tickets::new(args.timeout);
+    let tickets = Tickets::new(args.timeout, args.as_coordinator);
     let ticket = match &args.ticket {
         Some(t) => {
             now("reading the ticket".to_string());
@@ -112,7 +118,9 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<()
         None => None,
     };
     now("starting up".to_string());
-    let app = App::run_spare(Options::new(home("cli"), UNLISTED.to_string()), false, &spares(), false).await?;
+    let mut opts = Options::new(home("cli"), UNLISTED.to_string());
+    opts.as_coordinator = args.as_coordinator;
+    let app = App::run_spare(opts, false, &spares(), false).await?;
     if matches!(command, "runners" | "ls") {
         now("catching up with the others".to_string());
         if app.caught_up().await?.is_none() {
@@ -181,7 +189,7 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<()
                     match &ticket {
                         Some(t) => {
                             // all that could stop it from being handed over, before there's an agent
-                            t.run_by(app.key())?;
+                            t.run_by(app.writer())?;
                             now("adding the runner to the ticket's project; no agent was asked for".to_string());
                             if tickets.admit(t, &runner).await? {
                                 eprintln!("ntwk-agents: the runner's key is now a member of {}, to sign for its agents", t.project);
@@ -203,7 +211,7 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<()
                 _ => return Err(format!("{name} {}", describe(&a))),
             }
             // only now, so a ticket never says an agent has it that didn't start
-            let writes = ticket.map(|t| t.handing_over(&id, &runner)).unwrap_or_default();
+            let writes = ticket.map(|t| t.handing_over(&id, &runner, args.as_coordinator)).unwrap_or_default();
             for (i, w) in writes.iter().enumerate() {
                 let left: Vec<String> = writes[i..].iter().map(|w| format!("  {w}")).collect();
                 let left = format!("{name} was started, but the ticket doesn't say all of it. Still to run:\n{}", left.join("\n"));
@@ -298,6 +306,11 @@ mod tests {
         assert!(parse("ls", &["--json"]).unwrap().json);
         let a = parse("work", &["--ticket", "t-3f9a2c", "x", "~/r", "see", "--ticket"]).unwrap();
         assert_eq!((a.ticket.as_deref(), words(&a)), (Some("t-3f9a2c"), vec!["x", "~/r", "see", "--ticket"]));
+        for (command, args) in [("ls", vec![]), ("stop", vec!["x"]), ("clean", vec!["x", "force"]), ("work", vec!["x", "~/r", "see", "--as", "it is"])] {
+            let all = [vec!["--as", "coordinator"], args.clone()].concat();
+            let a = parse(command, &all).unwrap();
+            assert_eq!((a.as_coordinator, words(&a)), (true, args), "{command}");
+        }
     }
 
     #[test]
@@ -315,6 +328,8 @@ mod tests {
             ("stop", vec!["x", "--timeout"]),
             ("stop", vec!["x", "--timeout", "0"]),
             ("clean", vec!["x", "farce"]),
+            ("start", vec!["--as", "runner", "x", "."]),
+            ("stop", vec!["x", "--as"]),
         ] {
             assert!(parse(command, &args).is_err(), "{command} {args:?}");
         }

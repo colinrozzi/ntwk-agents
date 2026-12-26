@@ -87,6 +87,7 @@ impl World {
             sync: ntwk_syncer::free_address().unwrap(),
             runner: Some(RunnerOptions { name: name.into(), socket: Some(self.socket.clone()), workspaces: None }),
             peers_dir: Some(self.at("peers/agents")),
+            as_coordinator: false,
         })
         .await
         .unwrap()
@@ -328,7 +329,7 @@ async fn with_two_runners_one_is_picked() {
 async fn a_home_is_one_apps_at_a_time() {
     let w = World::new("lock");
     let _r = w.runner().await;
-    let again = Options { home: w.at("runner-test"), keys: w.at("keys"), sync: ntwk_syncer::free_address().unwrap(), runner: None, peers_dir: None };
+    let again = Options { home: w.at("runner-test"), keys: w.at("keys"), sync: ntwk_syncer::free_address().unwrap(), runner: None, peers_dir: None, as_coordinator: false };
     let e = App::run(again).await.err().expect("the runner has it");
     assert!(e.contains("in use"), "{e}");
 }
@@ -461,4 +462,63 @@ async fn a_ticket_that_cannot_be_handed_over_starts_no_agent() {
     assert_eq!(o.status.code(), Some(1));
     assert!(err(&o).contains("couldn't make its workspace"), "{o:?}");
     assert!(w.asked().iter().all(|a| !a.starts_with("link") && !a.starts_with("status") && !a.starts_with("assign")));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_coordinator_signs_what_it_starts_and_hands_over() {
+    let w = World::new("coordinator");
+    let r = w.runner().await;
+    let dir = w.work();
+    let key = w.at("keys/ntwk-coordinator.key");
+    assert!(!key.exists());
+
+    // one each: its key is made the first time
+    w.ok(&["run", "mine", &dir, "sleep", "300"]).await;
+    w.ok(&["run", "--as", "coordinator", "its", &dir, "sleep", "300"]).await;
+    assert!(key.exists());
+    let agents = w.json("ls").await;
+    let author = |name: &str| agents.iter().find(|a| a["name"] == name).unwrap()["author"].as_str().unwrap().to_string();
+    let coordinator = author("its");
+    assert_eq!(author("mine"), r.key());
+    assert_ne!(coordinator, r.key());
+
+    // only whoever started one stops it, as before
+    let o = w.cmd(&["stop", "its"]).await;
+    assert_eq!(o.status.code(), Some(1));
+    assert!(err(&o).contains("you didn't start it") && err(&o).contains("--as coordinator"), "{o:?}");
+    let o = w.cmd(&["stop", "--as", "coordinator", "mine"]).await;
+    assert_eq!(o.status.code(), Some(1));
+    assert!(err(&o).contains("the coordinator didn't start it"), "{o:?}");
+    assert_eq!(w.ok(&["stop", "--as", "coordinator", "its"]).await, "ended: stopped");
+    w.ok(&["stop", "mine"]).await;
+
+    // a ticket of its own, handed over with its key, the same one
+    let tickets = stand_in_tickets(&w, &coordinator);
+    let repo = repo(&w.at("src/one"));
+    let o = w.with_tickets(&tickets, &["work", "--ticket", "t-3f9a2c", "fixer", &repo]).await;
+    assert!(err(&o).contains("only its reporter"), "it isn't mine: {o:?}");
+    w.asked();
+    let o = w.with_tickets(&tickets, &["work", "--as", "coordinator", "--ticket", "t-3f9a2c", "fixer", &repo]).await;
+    assert!(o.status.success(), "{o:?}");
+    let a = w.json("ls").await.into_iter().find(|a| a["name"] == "fixer").unwrap();
+    assert_eq!(a["author"], coordinator.as_str());
+    let (id, runner, project) = (a["id"].as_str().unwrap(), a["runner"].as_str().unwrap(), "cd".repeat(32));
+    let t = "t-3f9a2c3f9a2c";
+    let want = [
+        "show --json t-3f9a2c".to_string(),
+        "projects --json".to_string(),
+        format!("project --as coordinator add {project} {runner}"),
+        format!("link --as coordinator {t} agent:{id}"),
+        format!("status --as coordinator {t} in-progress"),
+        format!("assign --as coordinator {t} {runner}"),
+    ];
+    assert_eq!(w.asked(), want);
+
+    // if it can't be written, what's left to run is signed so too
+    std::fs::write(w.at("tickets/refuse"), "").unwrap();
+    std::fs::write(w.at("tickets/projects"), format!("[{{\"id\": \"{project}\", \"members\": [\"{runner}\"]}}]")).unwrap();
+    let o = w.with_tickets(&tickets, &["work", "--as", "coordinator", "--ticket", "t-3f9a2c", "again", &repo]).await;
+    assert!(err(&o).contains(&format!("  ntwk-tickets status --as coordinator {t} in-progress")), "{o:?}");
+    w.ok(&["stop", "--as", "coordinator", "fixer"]).await;
+    assert_eq!(w.ok(&["clean", "--as", "coordinator", "fixer", "force"]).await, "workspace removed");
 }
