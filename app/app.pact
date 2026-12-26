@@ -61,6 +61,9 @@ exports {
     // tmux's own socket; "" for beside an agent's repos); and the manifest its node runs with
     // (ntwk-host's NODE_MANIFEST). Answers the core's id
     ntwk:agents/app.setup: func(home: string, sync: string, runner: string, socket: string, workspaces: string, node-manifest: string) -> result<string, string>,
+    // for an app that writes as the coordinator, and is no runner: its core signs what you'd write with
+    // the key ntwk-coordinator, which its host has to have granted
+    ntwk:agents/app.setup-as-coordinator: func(home: string, sync: string, node-manifest: string) -> result<string, string>,
     // the core running now (a restart makes a new one)
     ntwk:agents/app.core: func() -> result<string, string>,
 
