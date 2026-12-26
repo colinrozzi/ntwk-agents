@@ -38,6 +38,8 @@ const USAGE: &str = "usage: ntwk-agents runner [--name <name>] [--workspaces <di
                                              a ticket of ntwk-tickets as its brief, with the prompt
          stop <name>
          clean <name> [force]
+       each with [--as coordinator]: signed by the agent that coordinates the others for you, with
+       a key of its own; only whoever started an agent stops or cleans it
        each with [--timeout <seconds>] (60). Options go before a prompt or command. <name> may
        also be an agent's session, or the start of its id. <dir> and <repo> are paths on the
        runner's machine: from / or, for its home, ~/. Exits 0 when done, 1 if it failed,

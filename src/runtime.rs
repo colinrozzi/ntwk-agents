@@ -122,11 +122,15 @@ struct Tcp {
 
 impl Runtime {
     /// Spawn the root actor with the app's grant: `home`'s files, your key, listening on `listen`,
-    /// and spawning children; and to be a runner, its key and running tmux
-    pub async fn spawn_root(&self, home: &Path, listen: Vec<String>, runner: bool) -> Result<ActorHandle, String> {
+    /// and spawning children; and to be a runner, its key and running tmux;
+    /// or to write as the coordinator, its key
+    pub async fn spawn_root(&self, home: &Path, listen: Vec<String>, runner: bool, as_coordinator: bool) -> Result<ActorHandle, String> {
         let mut keys = vec!["ntwk-me".to_string()];
         if runner {
             keys.push("ntwk-runner".to_string());
+        }
+        if as_coordinator {
+            keys.push("ntwk-coordinator".to_string());
         }
         let mut handlers = vec![
             HandlerConfig::unit("self"),

@@ -48,6 +48,10 @@ fn register() -> Result<(), String>;
 fn rules_setup(node: String, watcher: String) -> Result<String, String>;
 #[import(module = "ntwk:agents/rules", name = "me")]
 fn rules_me() -> String;
+#[import(module = "ntwk:agents/rules", name = "as-coordinator")]
+fn rules_as_coordinator() -> Result<String, String>;
+#[import(module = "ntwk:agents/rules", name = "writer")]
+fn rules_writer() -> String;
 #[import(module = "ntwk:agents/rules", name = "agents")]
 fn rules_agents() -> Value;
 #[import(module = "ntwk:agents/rules", name = "runners")]
@@ -212,6 +216,11 @@ fn listed_err(e: String, t: &str) -> Value {
     answer(Err(e), ValueType::List(Box::new(ValueType::Record(t.to_string()))))
 }
 
+#[export(name = "ntwk:agents/core.writer")]
+fn writer() -> Value {
+    string(ready().map(|_| rules_writer()))
+}
+
 #[export(name = "ntwk:agents/core.agents")]
 fn agents() -> Value {
     match ready() {
@@ -280,6 +289,11 @@ fn setup(node: String, listen: String) -> Value {
         log(format!("agent-core: {} syncing on {}", &me[..8], listen));
         Ok(me)
     })())
+}
+
+#[export(name = "ntwk:agents/peers.as-coordinator")]
+fn as_coordinator() -> Value {
+    string(ready().and_then(|_| rules_as_coordinator()))
 }
 
 #[export(name = "ntwk:agents/peers.add-peer")]

@@ -59,6 +59,8 @@ struct State {
     runner_name: String,
     socket: String,
     workspaces: String,
+    /// its core signs as the coordinator, with a key of its own
+    as_coordinator: bool,
     node: String,
     core: String,
     runner: String,
@@ -146,10 +148,18 @@ fn start_node() -> Result<(), String> {
 
 fn start_core() -> Result<String, String> {
     let (node, sync) = STATE.with(|st| (st.node.clone(), st.sync.clone()));
-    let keys = if get(|st| st.runner_name.clone()).is_empty() { "\"ntwk-me\"" } else { "\"ntwk-me\", \"ntwk-runner\"" };
+    let (runner, as_coordinator) = STATE.with(|st| (!st.runner_name.is_empty(), st.as_coordinator));
+    let keys = match (runner, as_coordinator) {
+        (true, _) => "\"ntwk-me\", \"ntwk-runner\"",
+        (false, true) => "\"ntwk-me\", \"ntwk-coordinator\"",
+        (false, false) => "\"ntwk-me\"",
+    };
     let id = spawn(CORE_MANIFEST.replace("{listen}", &sync).replace("{keys}", keys))?;
     STATE.with_mut(|st| st.core = id.clone());
     let key = call(&id, "ntwk:agents/peers.setup", vec![s(&node), s(&sync)])?;
+    if as_coordinator {
+        call(&id, "ntwk:agents/peers.as-coordinator", vec![])?;
+    }
     Ok(match key {
         Value::String(k) => k,
         other => format!("{:?}", other),
@@ -208,8 +218,21 @@ fn init(_config: Value) -> Value {
 
 #[export(name = "ntwk:agents/app.setup")]
 fn setup(home: String, sync: String, runner: String, socket: String, workspaces: String, node_manifest: String) -> Value {
+    set_up(State { runner_name: runner, socket, workspaces, ..fresh(home, sync, node_manifest) })
+}
+
+#[export(name = "ntwk:agents/app.setup-as-coordinator")]
+fn setup_as_coordinator(home: String, sync: String, node_manifest: String) -> Value {
+    set_up(State { as_coordinator: true, ..fresh(home, sync, node_manifest) })
+}
+
+fn fresh(home: String, sync: String, node_manifest: String) -> State {
+    State { node_manifest, home, sync, runner_name: String::new(), socket: String::new(), workspaces: String::new(), as_coordinator: false, node: String::new(), core: String::new(), runner: String::new(), stopping: Vec::new(), restarts: 0 }
+}
+
+fn set_up(state: State) -> Value {
     let r = (|| {
-        STATE.set(State { node_manifest, home, sync, runner_name: runner, socket, workspaces, node: String::new(), core: String::new(), runner: String::new(), stopping: Vec::new(), restarts: 0 });
+        STATE.set(state);
         start_node()?;
         start_core()?;
         start_runner()?;
