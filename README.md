@@ -86,16 +86,17 @@ each other: this runs the `ntwk-tickets` on your PATH (or `$NTWK_TICKETS`), as y
    written, the agent stays, and stderr has the commands still to run.
 
 **Who signs.** Those three are the handing over, which you do, so they're signed by you: a ticket
-takes a status or an assignee only from its reporter or its assignee (if you're neither, no agent is
-started), and a runner's key is only on its own machine, which may not be this one. What the agent
-says is signed by its runner: `ntwk-tickets comment --as runner`, and `link --as runner`.
+takes a status or an assignee only from its reporter, its owner (whose runner opened it) or its assignee
+(if you're none of them, no agent is started), and a runner's key is only on its own machine, which may not be this one. What the agent
+says is signed by its runner: `ntwk-tickets comment --as runner`, `link --as runner`, and `new --as
+runner` for a ticket of something else it found.
 
-**Reporting back** is the agent's to do, with those two commands, which its first message gives it.
+**Reporting back** is the agent's to do, with those commands, which its first message gives it.
 It knows when it's done, what came of it and where its PR is. The runner knows only that it's idle, which
 it may be for days without ending, and would have to write to another app. So an agent that dies
 says nothing on the ticket, but its own record says how it ended. It needs `ntwk-tickets` on its
 runner's PATH, or `$NTWK_TICKETS`. The message tells it to leave the ticket's status to you, and `--as runner`
-can't set one.
+can't set one: `ntwk-tickets merged`, which you run, makes a ticket `done` once its PRs are merged.
 
 ### What an agent is doing
 

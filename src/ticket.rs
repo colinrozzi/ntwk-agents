@@ -3,7 +3,8 @@
 //! The two apps don't know each other: this runs `ntwk-tickets` as anyone would, to read the ticket
 //! and to write on it, and the agent does too, to report back. What's written here (the runner added
 //! to the project, the agent linked, `in-progress`, the runner assigned) is by the person handing the
-//! ticket over, so with their key: only a ticket's reporter or assignee may set the last two, and a
+//! ticket over, so with their key: only a ticket's reporter, owner (whose runner opened it)
+//! or assignee may set the last two, and a
 //! runner's key is only on its own machine. What the agent then says is signed by its runner.
 
 use std::ffi::OsString;
@@ -32,6 +33,9 @@ pub struct Ticket {
     title: String,
     body: String,
     reporter: String,
+    /// whose runner opened it, if one did (ntwk-tickets from before that says nothing of it)
+    #[serde(default)]
+    owner: Option<String>,
     assignee: Option<String>,
     changes: Vec<Change>,
 }
@@ -117,10 +121,10 @@ impl Ticket {
 
     /// Whether this key may hand it to someone (ntwk-tickets' rule for a status and an assignee)
     pub fn run_by(&self, key: &str) -> Result<(), String> {
-        if self.reporter == key || self.assignee.as_deref() == Some(key) {
+        if self.reporter == key || self.owner.as_deref() == Some(key) || self.assignee.as_deref() == Some(key) {
             return Ok(());
         }
-        Err(format!("{} isn't yours to hand to an agent: only its reporter and its assignee may", self.name()))
+        Err(format!("{} isn't yours to hand to an agent: only its reporter, its owner and its assignee may", self.name()))
     }
 
     /// What to write on it once an agent has it. The assignment is last: whoever is its assignee,
@@ -133,6 +137,8 @@ impl Ticket {
     /// An agent's first message: the ticket, what else it was given, and how to report back
     pub fn brief(&self, more: &str) -> String {
         let name = self.name();
+        // by its id: a name may have anything in it, and this is for a shell
+        let project = self.project_id.get(..12).unwrap_or(&self.project_id);
         let mut ticket = format!("# {}\n\nThis is ticket {name}, of the project {}. It's yours to do.\n", self.title, self.project);
         if !self.body.trim().is_empty() {
             ticket += &format!("\n{}\n", self.body.trim());
@@ -159,7 +165,11 @@ When you're done, or can't go on without a person, say so on the ticket: what yo
 
 `--as runner` signs it as the runner you're on, not as the person whose machine it is: never leave it out. If there's no ntwk-tickets on your PATH, $NTWK_TICKETS may say where it is. If you can't report there, say so in your last message.
 
-Leave the ticket's status and assignee alone: whether it's done is a person's call.
+Found something else that needs doing? Leave it, and open a ticket for it, as part of this one:
+
+    ntwk-tickets new --as runner --parent {name} {project} 'its title' 'what you found, and how to see it'
+
+Leave the ticket's status and assignee alone: whether it's done is a person's call. Once the PRs linked here are merged, it's made done.
 "
         );
         let cut = format!("\n[It goes on: `ntwk-tickets show {name}` has all of it.]\n");
@@ -184,7 +194,7 @@ mod tests {
         let change = |kind: &str, text: &str| Change { author: "ab".repeat(32), kind: kind.into(), text: text.into() };
         let mut changes = vec![change("status", "open"), change("link", "https://example.com")];
         changes.extend(comments.iter().map(|c| change("comment", c)));
-        Ticket { id: "3f9a2c".repeat(11)[..64].into(), project: "ntwk".into(), project_id: "cd".repeat(32), title: "Fix it".into(), body: body.into(), reporter: "aa".repeat(32), assignee: None, changes }
+        Ticket { id: "3f9a2c".repeat(11)[..64].into(), project: "ntwk".into(), project_id: "cd".repeat(32), title: "Fix it".into(), body: body.into(), reporter: "aa".repeat(32), owner: None, assignee: None, changes }
     }
 
     #[test]
@@ -209,6 +219,8 @@ mod tests {
     fn only_who_runs_a_ticket_hands_it_over() {
         let mut t = ticket("", &[]);
         assert!(t.run_by(&"aa".repeat(32)).is_ok() && t.run_by(&"bb".repeat(32)).is_err());
+        t.owner = Some("cc".repeat(32));
+        assert!(t.run_by(&"cc".repeat(32)).is_ok() && t.run_by(&"bb".repeat(32)).is_err());
         t.assignee = Some("bb".repeat(32));
         assert!(t.run_by(&"aa".repeat(32)).is_ok() && t.run_by(&"bb".repeat(32)).is_ok());
     }
