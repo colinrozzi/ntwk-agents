@@ -279,8 +279,8 @@ impl App {
         self.call("start", vec![s(name), s(runner), s(run), s(dir), s(prompt), list(&[]), s(""), s("")]).await.map(text)
     }
 
-    /// Start an agent in a workspace of its own: a worktree of each repo (full paths), from `base`
-    /// (empty: each repo's HEAD), on a branch of its own, side by side as the repos are. It starts
+    /// Start an agent in a workspace of its own: a worktree of each repo (full paths on the
+    /// runner's machine, or `~/` for its home), from `base` (empty: each repo's HEAD), on a branch of its own, side by side as the repos are. It starts
     /// in the first. Answers its id
     pub async fn start_in(&self, name: &str, runner: &str, run: &str, repos: &[String], base: &str, prompt: &str) -> Result<String, String> {
         self.start_for("", name, runner, run, repos, base, prompt).await

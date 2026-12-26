@@ -12,7 +12,7 @@ use std::time::Duration;
 use ntwk_agents::{Agent, App, Options, UNLISTED};
 
 use crate::ticket::Tickets;
-use crate::{attach, describe, full, home, pick_runner, repos_and_base, spares, where_, USAGE};
+use crate::{attach, describe, home, pick_runner, repos_and_base, spares, there, where_, USAGE};
 
 pub const COMMANDS: [&str; 7] = ["runners", "ls", "start", "run", "work", "stop", "clean"];
 
@@ -71,6 +71,11 @@ fn parse(command: &str, args: &[&str]) -> Result<Args, String> {
     };
     if !right {
         return Err(format!("{command}: wrong arguments"));
+    }
+    match command {
+        "work" => drop(repos_and_base(&a.words[1])?),
+        "start" | "run" => drop(there(&a.words[1])?),
+        _ => {}
     }
     // the runner splits a command on spaces, with no shell: say so rather than run something else
     if command == "run" && n > 3 && a.words[2..].iter().any(|w| w.is_empty() || w.contains(char::is_whitespace)) {
@@ -191,8 +196,8 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<()
                         None => app.start_in(name, &runner, "claude-code", &repos, base, &prompt).await?,
                     }
                 }
-                "run" => app.start(name, &runner, "command", &full(place)?, &prompt).await?,
-                _ => app.start(name, &runner, "claude-code", &full(place)?, &prompt).await?,
+                "run" => app.start(name, &runner, "command", there(place)?, &prompt).await?,
+                _ => app.start(name, &runner, "claude-code", there(place)?, &prompt).await?,
             };
             now(format!("{name} was asked for, and its runner hasn't started it. It still may: `ntwk-agents stop {}` calls it off", &id[..12]));
             let a = until(&app, &id, |a| a.status == "running" || a.status == "ended").await?;
@@ -291,10 +296,10 @@ mod tests {
 
     #[test]
     fn options_go_before_a_prompt_or_command_which_keeps_its_own() {
-        let a = parse("run", &["--runner", "r", "x", "--timeout", "5", ".", "cargo", "test", "--json", "--timeout"]).unwrap();
+        let a = parse("run", &["--runner", "r", "x", "--timeout", "5", "/w", "cargo", "test", "--json", "--timeout"]).unwrap();
         assert_eq!((a.runner.as_deref(), a.timeout, a.json), (Some("r"), Duration::from_secs(5), false));
-        assert_eq!(words(&a), ["x", ".", "cargo", "test", "--json", "--timeout"]);
-        assert_eq!(words(&parse("start", &["x", ".", "--", "--runner is broken"]).unwrap()), ["x", ".", "--runner is broken"]);
+        assert_eq!(words(&a), ["x", "/w", "cargo", "test", "--json", "--timeout"]);
+        assert_eq!(words(&parse("start", &["x", "/w", "--", "--runner is broken"]).unwrap()), ["x", "/w", "--runner is broken"]);
         assert!(parse("ls", &["--json"]).unwrap().json);
         let a = parse("work", &["--ticket", "t-3f9a2c", "x", "~/r", "see", "--ticket"]).unwrap();
         assert_eq!((a.ticket.as_deref(), words(&a)), (Some("t-3f9a2c"), vec!["x", "~/r", "see", "--ticket"]));
@@ -306,10 +311,10 @@ mod tests {
             ("ls", vec!["x"]),
             ("ls", vec!["--runner", "r"]),
             ("start", vec!["x"]),
-            ("start", vec!["x", ".", "--jsn", "hello"]),
-            ("run", vec!["x", "."]),
-            ("run", vec!["x", ".", "sh", "-c", "echo hi"]),
-            ("start", vec!["--ticket", "t-3f9a2c", "x", "."]),
+            ("start", vec!["x", "/w", "--jsn", "hello"]),
+            ("run", vec!["x", "/w"]),
+            ("run", vec!["x", "/w", "sh", "-c", "echo hi"]),
+            ("start", vec!["--ticket", "t-3f9a2c", "x", "/w"]),
             ("work", vec!["--ticket", "t-3f9a2c", "x"]),
             ("stop", vec![]),
             ("stop", vec!["x", "--timeout"]),
@@ -318,6 +323,6 @@ mod tests {
         ] {
             assert!(parse(command, &args).is_err(), "{command} {args:?}");
         }
-        assert!(parse("run", &["x", ".", "cargo test"]).is_ok(), "a whole command in one argument");
+        assert!(parse("run", &["x", "/w", "cargo test"]).is_ok(), "a whole command in one argument");
     }
 }

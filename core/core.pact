@@ -31,7 +31,8 @@ record agent {
     activity: string,
     // a few words with that: its last result, or what it's waiting for
     note: string,
-    // with a workspace: its repos (full paths, space between), and where its worktrees start
+    // with a workspace: its repos (full paths, or from the runner's home, ~/; space between), and
+    // where its worktrees start
     repos: string,
     base: string,
     // once running: the workspace, and its branch

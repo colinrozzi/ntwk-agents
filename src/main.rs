@@ -39,7 +39,8 @@ const USAGE: &str = "usage: ntwk-agents runner [--name <name>] [--workspaces <di
          stop <name>
          clean <name> [force]
        each with [--timeout <seconds>] (60). Options go before a prompt or command. <name> may
-       also be an agent's session, or the start of its id. Exits 0 when done, 1 if it failed,
+       also be an agent's session, or the start of its id. <dir> and <repo> are paths on the
+       runner's machine: from / or, for its home, ~/. Exits 0 when done, 1 if it failed,
        2 if it was asked wrongly, 124 if it timed out";
 
 fn home(front: &str) -> PathBuf {
@@ -123,7 +124,8 @@ const HELP: &str = "  /runners                          the runners you have
   /clean <name> [force]             remove a stopped agent's workspace (kept if that would lose
                                     work, unless forced)
   /status                           runners, agents and peers
-  /quit";
+  /quit
+<dir> and <repo> are on the runner's machine: full paths, or from its home, ~/";
 
 struct Cli {
     app: App,
@@ -215,8 +217,17 @@ fn runner_args(args: &[&str]) -> Result<(String, Option<PathBuf>), String> {
     Ok((name, workspaces))
 }
 
-/// A directory as the runner should get it: a full path (`~/` too: a shell expands only the first
-/// of `~/one,~/two`)
+/// A path on the runner's machine, which may not be this one: a full path, or one from its home,
+/// `~/`, which the runner expands. A relative one would be from a folder here, so it's refused
+fn there(path: &str) -> Result<&str, String> {
+    if path.starts_with('/') || path == "~" || path.starts_with("~/") {
+        return Ok(path);
+    }
+    let here = full(path)?;
+    Err(format!("{path} is a relative path, and the runner may be on another machine: give the path it has there, from / or ~/ (here it's {here})"))
+}
+
+/// A directory on this machine, as a full path
 fn full(dir: &str) -> Result<String, String> {
     let p = match (dir.strip_prefix("~/"), std::env::var_os("HOME")) {
         (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
@@ -226,10 +237,17 @@ fn full(dir: &str) -> Result<String, String> {
     Ok(std::fs::canonicalize(&p).unwrap_or(p).to_string_lossy().into_owned())
 }
 
-/// `/work`'s repos (full paths) and base: `<repo>[,<repo>...][@<base>]`
+/// `/work`'s repos (paths on the runner's machine) and base: `<repo>[,<repo>...][@<base>]`
 fn repos_and_base(spec: &str) -> Result<(Vec<String>, &str), String> {
     let (repos, base) = spec.split_once('@').unwrap_or((spec, ""));
-    Ok((repos.split(',').filter(|r| !r.is_empty()).map(full).collect::<Result<Vec<_>, _>>()?, base))
+    let repos = repos.split(',').filter(|r| !r.is_empty()).map(|r| {
+        // a worktree is named as its repo
+        match r.trim_end_matches('/').rsplit('/').next() {
+            Some("" | "." | ".." | "~") | None if there(r).is_ok() => Err(format!("{r} doesn't end in a repo's name")),
+            _ => there(r).map(String::from),
+        }
+    });
+    Ok((repos.collect::<Result<Vec<_>, _>>()?, base))
 }
 
 /// The key of the runner of this name (or whose key starts so); with none asked for, the only one
@@ -307,7 +325,7 @@ impl Cli {
                 }
                 let run = if word == "/run" { "command" } else { "claude-code" };
                 let runner = self.runner().await?;
-                self.app.start(name, &runner, run, &full(dir)?, prompt).await?;
+                self.app.start(name, &runner, run, there(dir)?, prompt).await?;
                 println!("  starting {name}");
             }
             "/work" => {

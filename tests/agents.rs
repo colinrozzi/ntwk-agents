@@ -328,3 +328,54 @@ async fn a_store_with_events_before_their_genesis_still_shows_every_agent_whole(
     assert_eq!(a.why, "stopped");
     assert_eq!(a.session, until(&p.front, &id, "ended").await.session, "its running event too");
 }
+
+/// A repo with a script that builds as cargo would, and leaves other things too; then stays, if told to
+fn builder(repo: &Path) {
+    std::fs::write(repo.join(".gitignore"), "target\n*.env\n").unwrap();
+    let script = "mkdir -p target/debug app/target/dep/.git\n\
+        for f in target/debug/bin app/target/dep/.git/HEAD notes.txt my.env; do echo x > $f; done\n\
+        touch built\n\
+        [ -z \"$1\" ] || exec sleep 300\n";
+    std::fs::write(repo.join("build.sh"), script).unwrap();
+    // a folder of that name that's tracked isn't build output
+    std::fs::create_dir_all(repo.join("src/target")).unwrap();
+    std::fs::write(repo.join("src/target/mod.rs"), "x").unwrap();
+    git(repo, &["add", "."]);
+    git(repo, &["add", "-f", "src/target/mod.rs"]);
+    git(repo, &["commit", "-qm", "builds"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_ended_agents_build_output_goes_and_the_rest_of_its_workspace_stays() {
+    let keys = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let p = pair_in(keys.path(), "built", None).await;
+    let rs = repos(work.path());
+    let repo = Path::new(&rs[0]);
+    builder(repo);
+    // the checkout's own is its owner's
+    std::fs::create_dir(repo.join("target")).unwrap();
+
+    for (name, command) in [("exits", "sh build.sh"), ("stopped", "sh build.sh stay")] {
+        let id = p.front.start_in(name, &p.key, "command", &rs, "", command).await.unwrap();
+        if name == "stopped" {
+            let one = Path::new(&until(&p.front, &id, "running").await.workspace).join("one");
+            for _ in 0..100 {
+                if one.join("built").exists() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            assert!(one.join("target/debug/bin").exists(), "it's left alone while its agent runs");
+            p.front.stop(&id).await.unwrap();
+        }
+        let a = until(&p.front, &id, "ended").await;
+        let one = Path::new(&a.workspace).join("one");
+        assert!(one.join("built").exists(), "{a:?}");
+        assert!(!one.join("target").exists() && !one.join("app/target").exists(), "{name}: its build output is gone");
+        for kept in ["notes.txt", "my.env", "src/target/mod.rs"] {
+            assert!(one.join(kept).exists(), "{name}: {kept} is kept");
+        }
+    }
+    assert!(repo.join("target").exists());
+}

@@ -6,12 +6,14 @@
 // Each tick it reconciles the agents that name it with its tmux sessions:
 //   starting  → make its workspace (if it has repos), check its directory, start it
 //               (remain-on-exit on, so its end is kept), `running`
-//   running   → its pane exited: `ended` with the status, and the session closed; gone: `ended`
+//   running   → its pane exited: `ended` with the status, and the session closed; gone: `ended`;
+//               first, its workspace's build output is removed (what git ignores in `target`)
 //               else, what it's doing, when that changes: `activity`
-//   stopping  → kill its session, `ended`
+//   stopping  → kill its session, remove its build output, `ended`
 //   ended, asked to clean → remove its workspace, unless that would lose work (uncommitted
 //               changes, or commits on no other branch and no remote) and it wasn't forced
-// so a runner started again picks up where the last one was.
+// so a runner started again picks up where the last one was. A `~/` in an agent's paths is the
+// runner's own home.
 //
 // What an agent is doing, it says itself, by setting an option on its tmux session:
 //
