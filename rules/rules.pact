@@ -62,8 +62,10 @@
 // heads (what nothing accepted follows), so it descends from all its author has seen that counts; but an
 // add follows only the genesis, so that adding again is the same event.
 //
-// The accepted events aren't written as a ntwk of their own yet: each node works them out. `follows` in
-// src/lib.rs is what an accept's parents would be.
+// What's accepted is written, too, as a ntwk of this node's own (ntwk's docs/ACCEPTING.md): an event for
+// each accepted one, that names it and follows the accepts of what that follows. So others can read what
+// counts without these rules. It's signed with the node's key, for which ntwk-me vouches. Every node writes
+// its own, the same but for that key, and none is synced: whoever has the fleet works it out.
 //
 // What's by you is signed with my key, ntwk-me, which is the owner's; or, by the agent that coordinates
 // the others for me, with its own, ntwk-coordinator (as-coordinator). Whoever started an agent is the one
@@ -174,6 +176,16 @@ record notification {
     stored: list<stored>,
 }
 
+record node-key {
+    name: string,
+    key: string,
+}
+
+record accepted {
+    event: string,
+    follows: list<string>,
+}
+
 // ntwk-causal's (../ntwk/causal/package/causal.pact), whose `event` this is
 record given {
     id: string,
@@ -205,6 +217,9 @@ record heard {
 }
 
 imports {
+    theater:simple/self {
+        log: func(msg: string),
+    }
     theater:simple/keys {
         key-new: func(name: string) -> result<string, string>,
         public: func(name: string) -> result<string, string>,
@@ -222,6 +237,14 @@ imports {
         events: func(ids: list<string>) -> result<list<event>, string>,
         watch: func(watcher: string, sms: option<list<string>>, since: option<u64>) -> result<string, string>,
         unwatch: func(watch: string) -> result<_, string>,
+    }
+    ntwk:client/identity {
+        node-key: func() -> result<node-key, string>,
+        vouch: func(person: string) -> result<list<u8>, string>,
+    }
+    ntwk:client/accepting {
+        accept: func(input: string, rules: string, events: list<accepted>) -> result<string, string>,
+        output: func(input: string, rules: string) -> result<string, string>,
     }
     ntwk:causal/delivery {
         take: func(ntwk: string, events: list<given>) -> list<place>,

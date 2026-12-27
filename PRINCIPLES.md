@@ -15,7 +15,7 @@ the body. It used to be a state machine for each agent and each runner.
 it, so there's no agent to discover.
 
 **So:** a new event follows the fleet's heads. `activity` is in the fleet too and may be noisy: if it is, it moves to a ntwk per
-runner. The rules are a filter over the fleet, and what they accept is a graph as well: a ntwk of its own later.
+runner. The rules are a filter over the fleet, and what they accept is a graph as well: a ntwk of its own (below).
 
 *Decided 2026-12-26 (ticket t-636934bbf723, the design comment).*
 
@@ -43,6 +43,21 @@ judged once, by the events it descends from.
 **So:** ids only break ties between events that hadn't seen each other. Nothing may be made of when an event arrived.
 
 *Decided 2026-12-26 (ticket t-636934bbf723, the design comment; ntwk's PRINCIPLES.md).*
+
+## Every node writes what the rules accept
+
+The rules are a state machine from the fleet to an accepting ntwk, whose events mirror the graph of the ones they
+accept (ntwk's PRINCIPLES.md and docs/ACCEPTING.md). Every node that runs the rules writes one, signed with its own
+key: the runner's, the terminal's and each command's.
+
+**Why:** the fleet viewer and the ntwk explorer can then read what counts without running the rules. The rules are
+pure, so no node knows better than another, and picking one to write for all would need them to agree.
+
+**So:** it isn't synced, as whoever has the fleet works it out. It holds nothing of its own time, so it's worked out
+again at each start, and only what's missing is written: a store from before this needs no migration. **A change to
+what counts needs a new version in `RULES`** (rules/src/lib.rs), which makes it a new output.
+
+*Decided in building, ticket t-59472b, as ntwk-tickets does (ticket t-adc6a01ef41f).*
 
 ## Silence is an event, and never idleness
 

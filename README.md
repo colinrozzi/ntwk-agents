@@ -382,7 +382,13 @@ And these about an agent, each naming it (`agent <id>`):
   their own (`ntwk-runner`, `ntwk-coordinator`), and the owner adds them: the app does it, with your key, which
   it holds. Adding again is the same event.
 - For now, one person: the fleet syncs only with nodes holding my key (`ntwk-me`), and nothing else does.
-- What's accepted isn't written as a ntwk of its own yet: each node works it out.
+- What counts is written too, for whoever would read it without these rules: each node has an accepting ntwk
+  of its own in its store, beside the fleet. Its genesis names the fleet and the rules (`agents 1`), and each other
+  event names one that counts and follows the accepts of what that follows. It's signed with the node's key,
+  for which you vouch, and isn't synced: every node writes the same, but for its key. Each start writes what's
+  missing, so a store from before this gets it by itself. A node whose key isn't there works as ever, and writes
+  it once the key is back. [ntwk's docs/ACCEPTING.md](https://github.com/colinrozzi/ntwk/blob/main/docs/ACCEPTING.md)
+  has the format.
 
 ## Moving from the old format
 

@@ -2,6 +2,8 @@
 //! with its runner too), syncing over loopback. The runner's agents run in real tmux, on a socket
 //! of the test's own, so they never touch your sessions; they run commands, not Claude.
 
+mod accepts;
+
 use std::path::Path;
 use std::time::Duration;
 
@@ -103,6 +105,23 @@ async fn an_agent_runs_in_tmux_and_stops() {
     let a = until(&p.front, &id, "ended").await;
     assert_eq!(a.why, "stopped");
     assert!(!tmux_has(&p.socket, &a.session), "its session is gone");
+
+    // each node has written what counts, for itself: the same, and neither has the other's
+    let status = p.front.status().await.unwrap();
+    let fleet = format!("sha256:{}", status.lines().find_map(|l| l.strip_prefix("fleet ")).unwrap());
+    let (mut front, mut runner) = (accepts::accepts(p._homes.0.path(), &fleet), accepts::accepts(p._homes.1.path(), &fleet));
+    for _ in 0..50 {
+        if front.graph == runner.graph {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        (front, runner) = (accepts::accepts(p._homes.0.path(), &fleet), accepts::accepts(p._homes.1.path(), &fleet));
+    }
+    assert_eq!(front.graph, runner.graph);
+    // the fleet, the runner's add, the agent, running, stop, ended
+    assert!(front.graph.len() >= 6, "{front:?}");
+    assert_ne!(front.producer, runner.producer);
+    assert!(!accepts::stored(p._homes.0.path()).iter().any(|id| runner.ids.contains(id)));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

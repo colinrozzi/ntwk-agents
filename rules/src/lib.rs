@@ -4,7 +4,8 @@
 //! It keeps every event of the fleet this node holds. ntwk-causal hands it each once its parents have
 //! been, so it judges each once, by the accepted events it descends from (`Fleet::deliver`). It learns
 //! of events from the node's watch only (the agent core passes each notification to `noted`), so an
-//! event this node writes counts when the node has stored it, like any other.
+//! event this node writes counts when the node has stored it, like any other. What it accepts it has
+//! ntwk-client write, as a ntwk of this node's own.
 //!
 //! Ids and keys are bare hex in here, as in all this exports. They're named with their algorithm in
 //! bodies, and by the node.
@@ -30,6 +31,8 @@ packr_guest::setup_guest!();
 
 pack_types!(file = "rules.pact");
 
+#[import(module = "theater:simple/self", name = "log")]
+fn log(msg: String);
 #[import(module = "theater:simple/keys", name = "sign")]
 fn key_sign(name: String, data: Vec<u8>) -> Result<String, String>;
 #[import(module = "theater:simple/random", name = "random-u64")]
@@ -49,6 +52,10 @@ fn node_files(ids: Vec<String>) -> Value;
 fn node_events(ids: Vec<String>) -> Value;
 #[import(module = "ntwk:client/node", name = "watch")]
 fn node_watch(watcher: String, sms: Value, since: Value) -> Result<String, String>;
+#[import(module = "ntwk:client/identity", name = "vouch")]
+fn node_vouch(person: String) -> Result<Vec<u8>, String>;
+#[import(module = "ntwk:client/accepting", name = "accept")]
+fn write_accepts(input: String, rules: String, events: Value) -> Result<String, String>;
 #[import(module = "ntwk:client/events", name = "read")]
 fn read_event(text: Vec<u8>) -> Value;
 #[import(module = "ntwk:client/events", name = "notification")]
@@ -62,6 +69,9 @@ const KEY: &str = "ntwk-me";
 const RUNNER_KEY: &str = "ntwk-runner";
 /// The key of the agent that coordinates the others for me: what it writes with
 const COORDINATOR_KEY: &str = "ntwk-coordinator";
+/// These rules, as their output names them. **What counts changed? Then so must this number:** the output of
+/// the old rules stays what it was, and the new ones write another
+const RULES: &str = "agents 1";
 /// What an agent can be doing
 const ACTIVITIES: [&str; 6] = ["working", "idle", "waiting", "done", "blocked", "silent"];
 /// The fleet's genesis. Nothing in it varies, so every node of its owner's makes the same one
@@ -79,7 +89,7 @@ struct Ev {
     rest: String,
     parents: Vec<String>,
     /// once delivered: the accepted events it follows, its parents or, for one that doesn't count,
-    /// what that follows. If it's accepted, its accept's parents would be it and these ones' accepts
+    /// what that follows. If it's accepted, its accept's parents are it and these ones' accepts
     follows: BTreeSet<String>,
     /// once accepted: where it is in the order
     depth: Option<u32>,
@@ -178,6 +188,13 @@ impl Fleet {
         (e.depth, e.follows, e.saw) = (Some(depth), follows, saw);
     }
 
+    /// An accepted event as ntwk-client writes its accept; none for one that was rejected
+    fn accept(&self, id: &str) -> Option<Value> {
+        let e = self.events.get(id).filter(|e| e.depth.is_some())?;
+        let follows: Vec<String> = e.follows.iter().map(|f| id_of(f)).collect();
+        Some(rec("accepted", vec![("event", s(&id_of(id))), ("follows", strings(&follows))]))
+    }
+
     /// What an author had seen who follows these, as in `Ev`
     fn saw(&self, follows: &BTreeSet<String>) -> Rc<BTreeSet<String>> {
         let mut each = follows.iter().map(|f| &self.events[f].saw);
@@ -221,6 +238,8 @@ struct State {
     /// my runner key, once announced as a runner
     runner: String,
     fleet: Fleet,
+    /// this node has its key, to sign what counts with
+    produces: bool,
     /// events of a peer's the node took, and hasn't told of yet
     unseen: BTreeSet<String>,
     /// how many it took from peers, and how many times one said it has the genesis (see heard)
@@ -457,7 +476,16 @@ fn setup(node: String, watcher: String) -> Value {
         let me = bare(&node_key(KEY.to_string())?).to_string();
         let id = publish(KEY, None, Vec::new(), GENESIS.to_string())?;
         let fleet = Fleet { id: id.clone(), owner: me.clone(), ids: BTreeSet::new(), events: BTreeMap::new(), heads: BTreeSet::new(), runners: BTreeSet::new(), agents: BTreeMap::new() };
-        STATE.set(State { me: me.clone(), coordinator: None, runner: String::new(), fleet, unseen: BTreeSet::new(), admitted: 0, answers: 0 });
+        // This node is mine, whoever signs: so what it writes of its own is my node's word. One whose key
+        // isn't here is still a store, for me to read and write; what counts is written once the key is back
+        let produces = match node_vouch(KEY.to_string()) {
+            Ok(_) => true,
+            Err(e) => {
+                log(format!("agent-rules: not writing what counts: {}", e));
+                false
+            }
+        };
+        STATE.set(State { me: me.clone(), coordinator: None, runner: String::new(), fleet, produces, unseen: BTreeSet::new(), admitted: 0, answers: 0 });
         // every event of the fleet from the first, and the ones still to come
         let fleet = Value::Option { inner_type: ValueType::List(Box::new(ValueType::String)), value: Some(Box::new(strings(&[id_of(&id)]))) };
         let since = Value::Option { inner_type: ValueType::U64, value: Some(Box::new(Value::U64(0))) };
@@ -711,16 +739,26 @@ fn noted(msg: Vec<u8>) -> Value {
     let fleet = fleet_id();
     let new = causal_take(fleet.clone(), list("given", events.iter().map(|e| given(e, &fleet)).collect()));
     let stored = events.iter().map(|e| rec("stored-event", vec![("id", s(&e.id)), ("scopes", strings(&[fleet.clone()]))])).collect();
-    STATE.with_mut(|st| {
+    let accepts = STATE.with_mut(|st| {
         for e in events {
             st.unseen.remove(&e.id);
             st.fleet.ids.insert(e.id.clone());
             st.fleet.events.entry(e.id.clone()).or_insert(e);
         }
+        let mut accepts = Vec::new();
         for place in items(&new) {
-            st.fleet.deliver(&text(field(place, "id")));
+            let id = text(field(place, "id"));
+            st.fleet.deliver(&id);
+            accepts.extend(st.fleet.accept(&id));
         }
+        accepts
     });
+    if !accepts.is_empty() && STATE.with(|st| st.produces) {
+        // what the node couldn't take goes with the next ones, or at the next start
+        if let Err(e) = write_accepts(id_of(&fleet), RULES.to_string(), list("accepted", accepts)) {
+            log(format!("agent-rules: writing what counts: {}", e));
+        }
+    }
     list("stored-event", stored)
 }
 
