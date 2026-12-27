@@ -1,7 +1,8 @@
 // The runner: runs the agents that name it, each in a tmux session, and says what became of
 // them. An actor beside its app's agent core (which it calls, and which writes for it with the
 // key ntwk-runner); its grant is tmux, test (to see that a directory is there), git (for
-// workspaces: a worktree of each of an agent's repos) and rmdir, nothing else.
+// workspaces: a worktree of each of an agent's repos) and rmdir; and, if it's to run agents in
+// containers, ntwk-agents-podman (podman/), which makes and removes them. Nothing else.
 //
 // Each tick it reconciles the agents that name it with its tmux sessions:
 //   starting  → make its workspace (if it has repos), check its directory, start it
@@ -9,11 +10,20 @@
 //   running   → its pane exited: `ended` with the status, and the session closed; gone: `ended`;
 //               first, its workspace's build output is removed (what git ignores in `target`)
 //               else, what it's doing, when that changes: `activity`
+//               one in a container that was killed, or whose session is gone: `crashed`
+//   crashed   → the first time, or once it's asked for: start it again in a new container, with
+//               the conversation it had, and `resumed`. Else it waits
 //   stopping  → kill its session, remove its build output, `ended`
 //   ended, asked to clean → remove its workspace, unless that would lose work (uncommitted
 //               changes, or commits on no other branch and no remote) and it wasn't forced
-// so a runner started again picks up where the last one was. A `~/` in an agent's paths is the
+// An agent in a container has its container removed when it ends (or crashes), its folder when it's
+// cleaned; and any container of this runner's that none of its agents has is removed too.
+// So a runner started again picks up where the last one was. A `~/` in an agent's paths is the
 // runner's own home.
+//
+// Its sessions are on a tmux socket it names itself, never what its environment makes tmux's own:
+// that may be another one the next time it's started. An agent's session on what was tmux's own
+// (from a runner before this) is still found there.
 //
 // What an agent is doing, it says itself, by setting an option on its tmux session:
 //
@@ -60,9 +70,11 @@ imports {
 
 exports {
     theater:simple/actor.init: func(config: value) -> result<_, string>,
-    // once: the core, what this runner is called, the tmux socket ("" for tmux's own), and
-    // where workspaces go ("" for beside an agent's first repo, in .agents). Answers its key
-    ntwk:agents/runner.setup: func(core: string, name: string, socket: string, workspaces: string) -> result<string, string>,
+    // once: the core; what this runner is called; the tmux socket (a full path, a name for tmux's
+    // -L, or "" for $XDG_RUNTIME_DIR/tmux-<uid>/default); where workspaces go ("" for beside an
+    // agent's first repo, in .agents); whether it may run agents in containers, and the file with
+    // the GitHub token those get ("" for ~/.config/ntwk-agents/github-token). Answers its key
+    ntwk:agents/runner.setup: func(core: string, name: string, socket: string, workspaces: string, containers: bool, github-token: string) -> result<string, string>,
     ntwk:agents/runner.tick: func() -> result<_, string>,
 
     theater:simple/process-client.on-output: func(process-id: string, stream: string, data: list<u8>) -> result<_, string>,

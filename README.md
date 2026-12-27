@@ -3,7 +3,8 @@
 Start and manage coding agents over ntwk. An agent is a state machine of its own, like a chat in
 ntwk-chat; a **runner** (a Theater app on a machine you trust) runs the agents that name it.
 
-Status: a first version. Agents run as local processes in tmux, on runners of yours.
+Status: a first version. Agents run in tmux, on runners of yours: as local processes, or each in a
+[container](#containers) with limits.
 
 ## Using it
 
@@ -11,7 +12,8 @@ Status: a first version. Agents run as local processes in tmux, on runners of yo
 git clone https://github.com/colinrozzi/ntwk-agents && cd ntwk-agents
 ./build.sh                          # needs nix, nothing else (see Building)
 target/release/ntwk-agents runner   # on a machine to run agents: leave it running
-                                    #   (--workspaces <dir>: where agents' workspaces go)
+                                    #   (--workspaces <dir>: where agents' workspaces go;
+                                    #   --socket <path>: tmux's, see Attaching)
 target/release/ntwk-agents          # anywhere of yours: start, list, stop agents
 target/release/ntwk-agents ls       # or one command at a time, for scripts and other agents
 ```
@@ -24,7 +26,9 @@ In the terminal:
 /work flake ~/work/theater@main fix the flake      Claude Code in a workspace of its own
 /work web ~/work/ntwk-chat,~/work/ntwk@main ...    ... of several repos, side by side
 /ls                                                your agents, and how to attach to each
-/attach fixer                                      tmux attach -t fixer-1a2b3c
+/work --container web ~/work/ntwk-chat ...         ... in a container, with limits
+/attach fixer                                      tmux -S ... attach -t fixer-1a2b3c
+/resume web                                        go on with one that crashed
 /stop fixer
 /clean flake                                       remove a stopped agent's workspace
 /clean flake force                                 ... even with work in it
@@ -122,6 +126,56 @@ says nothing on the ticket, but its own record says how it ended. It needs `ntwk
 runner's PATH, or `$NTWK_TICKETS`. The message tells it to leave the ticket's status to you, and `--as runner`
 can't set one: `ntwk-tickets merged`, which you run, makes a ticket `done` once its PRs are merged.
 
+### Attaching
+
+An agent's session is on a tmux socket its runner names itself: `--socket <path>`, or
+`$XDG_RUNTIME_DIR/tmux-<uid>/default` (in `/tmp` without an `XDG_RUNTIME_DIR`). It doesn't depend on the
+`TMUX_TMPDIR` a runner happens to be started with, so one started again in another environment still has
+its agents. The attach line has the path. Where your shell's own `TMUX_TMPDIR` is `$XDG_RUNTIME_DIR`, as
+on NixOS, a plain `tmux ls` shows them too.
+
+Agents that a runner from before this started on tmux's own socket are still found there, and stopped
+there; new ones start on the named one.
+
+### Containers
+
+```sh
+ntwk-agents work --container web ~/work/ntwk-chat@main fix the menu
+ntwk-agents work --container --read ~/work/theater --read ~/notes web ~/work/ntwk-chat@main ...
+```
+
+`--container` (with `start`, `run` or `work`, and in the terminal before the name) runs an agent in a podman
+container of its own; without it, agents run as they always have. The start says so for good, in its genesis,
+with the folders it may read. You attach to it, and it says what it's doing, as any other.
+[docs/podman.md](docs/podman.md) is the design; in short:
+
+- **Limits:** 8 GB of memory, 4 CPUs and 2048 processes each, and 18 GB for all of them together. A build
+  that runs away is killed in its own container.
+- **It has** its workspace, its repos' `.git`, `~/.claude` (so your settings, `auto` mode too, memories and
+  login), nix, the internet, and this machine's ntwk apps. **It hasn't** the rest of your home:
+  `--read <dir>` gives it a folder more, read-only.
+- **If it's killed** (or its container is, or the machine restarts) it's `crashed`, and the first time its runner
+  resumes it by itself: a new container, the same conversation, and a message saying what happened. A second
+  time it waits for you: `resume` or `stop` it. That's for Claude Code: a command that's killed has ended.
+- **Its container** goes when it ends. Its own folder, `~/.local/share/ntwk-agents/containers/<session>` (its home
+  and `/tmp`), goes with `clean`, which it needs even if it had no workspace.
+
+A runner needs, on its PATH, podman (rootless, on Linux with cgroups v2 and nix's daemon) and this repo's
+`ntwk-agents-podman`, which has the agents' image with it. Keep the link: it keeps the image from nix's
+garbage collection.
+
+```sh
+nix build github:colinrozzi/ntwk-agents#podman -o ~/.local/share/ntwk-agents/podman
+ln -s ../share/ntwk-agents/podman/bin/ntwk-agents-podman ~/.local/bin/
+```
+
+**GitHub:** agents in containers never get your own login. They get the token in
+`~/.config/ntwk-agents/github-token` (or `runner --github-token <file>`), for `gh` and for git over HTTPS;
+with no such file they can read what's public, and push nothing. Make a
+[fine-grained token](https://github.com/settings/personal-access-tokens/new) for just the repositories agents
+work on, with read and write on *Contents* and *Pull requests*, and save it with `umask 077`. Agents started
+after that have it.
+
 ### What an agent is doing
 
 `/ls`, and a line whenever it changes, say what a running agent is doing, if it says:
@@ -168,10 +222,12 @@ main checkout's path in `~/.claude.json`). Until it's answered, `/ls` shows the 
 only builds against needs its files beside the worktree: a worktree of it, or a link to your
 checkout (remove links before `/clean`, which only removes the workspace folder once it's empty).
 Workspaces
-separate files only: agents still share your home, `~/.claude`, the network and your git
+separate files only: agents outside [containers](#containers) still share your home, `~/.claude`, the network and your git
 credentials.
 
 ### Disk and builds
+
+This is about agents outside [containers](#containers), which have limits.
 
 Each worktree builds into its own `target/`, gigabytes of it, and an agent's first build is a full one.
 
@@ -226,7 +282,9 @@ another Theater, with types that don't match.
 `packages.<system>.app` is what the app runs, for another host to run it, as a machine's keeper does.
 It's a folder with the root, `agents-app.wasm`; the packages that spawns by name, `ntwk-node`,
 `agent-core` and `agent-runner` (each a `.wasm`); and `ntwk-node.toml`, which its setup takes last
-(app/app.pact). `src/runtime.rs` is the grant it needs. A host locks the app's home (`<home>/lock`),
+(app/app.pact). `src/runtime.rs` is the grant it needs. A runner whose agents may have containers is set up with
+`ntwk:agents/app.setup-with-containers`, granted running `ntwk-agents-podman` too; one set up with
+`ntwk:agents/app.setup`, as before, needs no more than before, and refuses them. A host locks the app's home (`<home>/lock`),
 as this binary does, lists where the app syncs in `$NTWK_PEERS/agents`, and calls its
 `ntwk:agents/peers.add-peer` and `tick` (ntwk-syncer's `discover` does both).
 
@@ -262,7 +320,8 @@ NTWK_LOCAL_WASMS=$(realpath ../ntwk/build) ./build.sh       # and the same for n
 agents-app                 app/             granted in src/runtime.rs
   ├── ntwk-node            ntwk's node/manifest.toml
   ├── agent-core           core/manifest.toml: agent-rules + ntwk-sync + ntwk-client
-  └── agent-runner         runner/manifest.toml (on a runner): tmux, test, git, rmdir, nothing else
+  └── agent-runner         runner/manifest.toml (on a runner): tmux, test, git, rmdir, and
+                                               ntwk-agents-podman if it may; nothing else
 ```
 
 ```
@@ -274,9 +333,10 @@ src/     the host: runtime.rs (the runtime and the root), lib.rs (App), main.rs 
          oneshot.rs (one command at a time), ticket.rs (`work --ticket`)
 tests/   agents.rs: a front end and a runner, with real tmux on a socket of the test's own;
          commands.rs: the one-shot commands, as processes, against such a runner;
+         containers.rs: agents in containers, with a stand-in for podman;
          restarts.rs: the root's restarts, and giving up
+podman/  ntwk-agents-podman, which makes, runs in and removes an agent's container, and its image
 spike/   the first spike: Claude Code driven through Theater's process handler
-         podman/: an agent in a container (docs/podman.md)
 ```
 
 ## The agent state machine (first version)
@@ -286,10 +346,13 @@ interface (for now, Claude Code's UI in a tmux session).
 
 | event | written by | says |
 |---|---|---|
-| `agent` (the genesis) | you, or your coordinator | name, runner (a key), what it runs (`claude-code` or `command`), directory or repos and base, prompt; what it's `for`, if anything (a ticket's id) |
-| `running` | the runner | its tmux session: how to attach; with repos, its workspace and branch |
+| `agent` (the genesis) | you, or your coordinator | name, runner (a key), what it runs (`claude-code` or `command`), directory or repos and base, prompt; what it's `for`, if anything (a ticket's id); if it's `in container`, and what it `reads` there |
+| `running` | the runner | its tmux session: how to attach; with repos, its workspace and branch; the tmux socket |
 | `activity` | the runner, when it changes | what it's doing: `working`, `idle` or `waiting`, and a short note (its result, or what it's waiting for) |
 | `stop` | whoever started it | stop it |
+| `crashed` | the runner | it was killed, and could be resumed (in a container): why |
+| `resume` | whoever started it, once it's crashed | go on with it |
+| `resumed` | the runner, by itself after the first crash, else after a `resume` | it's running again |
 | `ended` | the runner | why: `exited <status>`, `stopped`, `no such directory: ...`, `couldn't make its workspace: ...` |
 | `clean` | whoever started it, once it's ended | remove its workspace (`force yes` or `no`) |
 | `cleaned` | the runner, once for each `clean` | `done`, or `kept: <why>` |
@@ -306,8 +369,8 @@ A runner announces itself once, as a machine of its own (`kind runner`, by its k
 The events say *what* (an agent, its environment, how much isolation it needs), never *how* it
 runs, so how agents run can change under them:
 
-- **How it runs** is a driver in the runner: `host` now (a local process in tmux, no sandbox),
-  a container (podman) next, designed and prototyped in [docs/podman.md](docs/podman.md), a microVM
+- **How it runs** is a driver in the runner: a local process in tmux, with no
+  sandbox, or a container ([docs/podman.md](docs/podman.md)) if its start asks for one; a microVM
   later, and in time a wasm actor in Theater.
 - **How you talk to it** is separate: the attach method in `running` (tmux now). Input and
   output may come back later, perhaps as a chat machine per agent, without changing the

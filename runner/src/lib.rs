@@ -29,7 +29,18 @@ fn p_run(spec: Value, input: Vec<u8>, timeout_ms: Value) -> Value;
 struct State {
     core: String,
     key: String,
-    socket: String,
+    /// tmux's option for the socket sessions are on (-S or -L), and that
+    socket: [String; 2],
+    /// other sockets agents may have been started on: what tmux takes without that option
+    elsewhere: Vec<String>,
+    /// session -> which of those it's on
+    found: BTreeMap<String, String>,
+    /// it may run agents in containers
+    containers: bool,
+    /// the file with their GitHub token
+    github_token: String,
+    /// the sessions whose containers were kept, the last time the others were removed
+    kept: Option<BTreeSet<String>>,
     /// where workspaces go: "" for beside an agent's first repo, in `.agents`
     workspaces: String,
     /// (agent, what) published, until the core shows it: not published again meanwhile
@@ -99,6 +110,13 @@ fn call(f: &str, args: Vec<Value>) -> Result<Value, String> {
 }
 
 // ── processes ───────────────────────────────────────────────────────────────
+
+/// Makes, runs in and removes agents' containers: podman/ntwk-agents-podman
+const PODMAN: &str = "ntwk-agents-podman";
+/// The longest it takes over one of its commands, but for the one in an agent's pane
+const PODMAN_LIMIT: u64 = 20_000;
+/// Where the GitHub token of agents in containers is, if the runner's setup doesn't say
+const GITHUB_TOKEN: &str = "~/.config/ntwk-agents/github-token";
 
 /// Run a program to its end: its exit code and stdout
 fn run(program: &str, args: Vec<String>) -> Result<(i32, String), String> {
@@ -170,22 +188,82 @@ fn is_dir(dir: &str) -> bool {
     matches!(run("test", strs(&["-d", dir])), Ok((0, _)))
 }
 
-fn tmux(args: &[&str]) -> Result<(i32, String), String> {
-    let socket = STATE.with(|st| st.socket.clone());
-    let mut all: Vec<String> = Vec::new();
-    if !socket.is_empty() {
-        all.push("-L".to_string());
-        all.push(socket);
+/// The sockets tmux may have had agents on: first where it's to be if the setup doesn't say, a path
+/// that doesn't depend on TMUX_TMPDIR, its folder made; then what tmux takes by itself, with
+/// TMUX_TMPDIR and without. An actor can't read the environment, but git runs an alias in its own
+fn usual_sockets() -> Result<Vec<String>, String> {
+    let ask = r#"alias.sockets=!at=tmux-$(id -u)/default; own=${XDG_RUNTIME_DIR:-/tmp}/$at
+        mkdir -p -m 700 "${own%/*}"; printf '%s\n' "$own" "${TMUX_TMPDIR:-/tmp}/$at" "/tmp/$at"; :"#;
+    match git("/", &["-c", ask, "sockets"])? {
+        (0, out, _) if out.starts_with('/') => Ok(out.lines().map(|l| l.to_string()).collect()),
+        (code, _, e) => Err(format!("couldn't tell where tmux's socket goes: git exit {}: {}", code, e)),
     }
-    all.extend(args.iter().map(|a| a.to_string()));
+}
+
+/// tmux, on the runner's socket: where new sessions go
+fn tmux(args: &[&str]) -> Result<(i32, String, String), String> {
+    let mut all = STATE.with(|st| st.socket.to_vec());
+    all.extend(strs(args));
+    run_all("tmux", all)
+}
+
+/// tmux, on the socket a session is on
+fn tmux_of(session: &str, args: &[&str]) -> Result<(i32, String), String> {
+    let mut all = match STATE.with(|st| st.found.get(session).cloned()) {
+        Some(path) => vec!["-S".to_string(), path],
+        None => STATE.with(|st| st.socket.to_vec()),
+    };
+    all.extend(strs(args));
     run("tmux", all)
 }
 
-/// A session's pane, and what its agent says it's doing (activity and note), if it says
+/// Whether a session is there, on the runner's socket or else on another it may have been started on
+fn has(session: &str) -> bool {
+    let target = format!("={}", session);
+    let ask = ["has-session", "-t", &target];
+    STATE.with_mut(|st| st.found.remove(session));
+    if matches!(tmux(&ask), Ok((0, ..))) {
+        return true;
+    }
+    for path in STATE.with(|st| st.elsewhere.clone()) {
+        let mut all = strs(&["-S", &path]);
+        all.extend(strs(&ask));
+        if matches!(run("tmux", all), Ok((0, _))) {
+            STATE.with_mut(|st| st.found.insert(session.to_string(), path));
+            return true;
+        }
+    }
+    false
+}
+
+/// The full path of the socket a session is on, for whoever attaches to it; "" for one with a name
+fn socket_of(session: &str) -> String {
+    STATE.with(|st| match st.found.get(session) {
+        Some(path) => path.clone(),
+        None if st.socket[0] == "-S" => st.socket[1].clone(),
+        None => String::new(),
+    })
+}
+
+fn kill(session: &str) {
+    let _ = tmux_of(session, &["kill-session", "-t", &format!("={}", session)]);
+}
+
+/// What a session's pane says of its agent
+struct Said {
+    /// what it's doing (activity and note)
+    doing: Option<(String, String)>,
+    /// in a container: that's been made, and the agent started in it
+    up: bool,
+    /// why it ended, when its status alone doesn't say
+    why: String,
+}
+
+/// A session's pane
 enum Pane {
-    Alive(Option<(String, String)>),
+    Alive(Said),
     /// exited, with its status
-    Dead(String, Option<(String, String)>),
+    Dead(String, Said),
     Gone,
 }
 
@@ -197,21 +275,24 @@ fn pane_of(session: &str) -> String {
 
 fn pane(session: &str) -> Pane {
     // has-session first: display-message on a session that isn't there answers nothing, and exit 0
-    if !matches!(tmux(&["has-session", "-t", &format!("={}", session)]), Ok((0, _))) {
+    if !has(session) {
         return Pane::Gone;
     }
     // -u: else, without a UTF-8 locale, tmux answers _ for anything not ASCII (and for newlines).
     // The activity is last, as it may be more than a line
-    let ask = format!("#{{pane_dead}} #{{pane_dead_status}}\n%s #{{session_created}} #{{{}}}\n#{{{}}}", activity::HOOKED, activity::OPTION);
-    match tmux(&["-u", "display-message", "-p", "-t", &pane_of(session), &ask]) {
+    let ask = format!("#{{pane_dead}} #{{pane_dead_status}}\n%s #{{session_created}} #{{{}}}\n#{{{}}} #{{{}}}\n#{{{}}}", activity::HOOKED, activity::UP, activity::WHY, activity::OPTION);
+    match tmux_of(session, &["-u", "display-message", "-p", "-t", &pane_of(session), &ask]) {
         Ok((0, out)) => {
-            let mut parts = out.splitn(3, '\n');
-            let (pane, times, said) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-            let doing = activity::read(said).or_else(|| activity::unheard(times));
+            let mut parts = out.splitn(4, '\n');
+            let mut next = || parts.next().unwrap_or("");
+            let (pane, times, box_, said) = (next(), next(), next(), next());
+            let (up, why) = box_.split_once(' ').unwrap_or((box_, ""));
+            // (an option set with a space at its end keeps it)
+            let said = Said { doing: activity::read(said).or_else(|| activity::unheard(times)), up: up == "yes", why: why.trim().to_string() };
             match pane.trim().split_once(' ') {
-                Some(("1", status)) => Pane::Dead(status.to_string(), doing),
-                _ if pane.trim() == "1" => Pane::Dead(String::new(), doing),
-                _ => Pane::Alive(doing),
+                Some(("1", status)) => Pane::Dead(status.to_string(), said),
+                _ if pane.trim() == "1" => Pane::Dead(String::new(), said),
+                _ => Pane::Alive(said),
             }
         }
         _ => Pane::Gone,
@@ -235,13 +316,49 @@ fn uuid(id: &str) -> String {
     format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
 }
 
-/// What an agent runs, as tmux's command: its words, no shell
-fn command(a: &Value) -> Vec<String> {
-    let prompt = text(field(a, "prompt"));
+/// Whether an agent runs in a container
+fn contained(a: &Value) -> bool {
+    text(field(a, "within")) == "container"
+}
+
+fn is_claude(a: &Value) -> bool {
+    text(field(a, "run")) == "claude-code"
+}
+
+/// How many times an agent has crashed
+fn crashes(a: &Value) -> u32 {
+    match field(a, "crashes") {
+        Some(Value::U32(n)) => *n,
+        _ => 0,
+    }
+}
+
+/// Whether a crashed agent is to go on: by itself the first time, after that when it's asked for
+fn goes_on(a: &Value) -> bool {
+    crashes(a) == 1 || matches!(field(a, "resume"), Some(Value::Bool(true)))
+}
+
+/// Whether a status says it was killed, as a shell gives a signal: by the kernel, for memory (9),
+/// or for a fault of its own. Not by one that asks it to end. None at all: what ran it was killed
+fn killed(status: &str) -> bool {
+    matches!(status.trim(), "" | "132" | "134" | "135" | "136" | "137" | "139")
+}
+
+/// The status of an agent there was no container for
+const NO_CONTAINER: &str = "125";
+
+/// What an agent runs, as tmux's command: its words, no shell. One that crashed goes on with its
+/// conversation, told why it stopped
+fn command(a: &Value, again: bool) -> Vec<String> {
+    let prompt = if again {
+        format!("You were stopped: {}. This is a new container, with your conversation, your workspace and your home as they were. What you had running is gone. See where you were, and go on; if it was memory, use less at a time.", text(field(a, "crash")))
+    } else {
+        text(field(a, "prompt"))
+    };
     match text(field(a, "run")).as_str() {
         "claude-code" => {
             // named as the agent, so other sessions can message it by that name
-            let mut c = vec!["claude".to_string(), "--session-id".to_string(), uuid(&text(field(a, "id"))), "--name".to_string(), text(field(a, "name")), "--settings".to_string(), activity::claude_settings()];
+            let mut c = vec!["claude".to_string(), if again { "--resume" } else { "--session-id" }.to_string(), uuid(&text(field(a, "id"))), "--name".to_string(), text(field(a, "name")), "--settings".to_string(), activity::claude_settings(contained(a))];
             if !prompt.trim().is_empty() {
                 c.push(prompt);
             }
@@ -271,8 +388,10 @@ fn tell_as(id: &str, once: &str, what: &str, detail: &str, ws: Option<&Workspace
     let r = match what {
         "running" => {
             let (w, b) = ws.map(|w| (w.dir.clone(), w.branch.clone())).unwrap_or_default();
-            call("running", vec![s(id), s(detail), s(&w), s(&b)])
+            call("running", vec![s(id), s(detail), s(&w), s(&b), s(&socket_of(detail))])
         }
+        "crashed" => call("crashed", vec![s(id), s(detail)]),
+        "resumed" => call("resumed", vec![s(id)]),
         "cleaned" => call("cleaned", vec![s(id), s(detail)]),
         _ => call("ended", vec![s(id), s(detail)]),
     };
@@ -435,11 +554,69 @@ fn sweep(w: &Workspace) {
     }
 }
 
-/// An agent's end: its build output goes, and then it's told, so one whose runner stops in between
+// ── containers ──────────────────────────────────────────────────────────────
+
+/// Run one of ntwk-agents-podman's commands
+fn podman(args: &[&str]) -> Result<(), String> {
+    match run_within(PODMAN_LIMIT, PODMAN, strs(args))? {
+        (0, ..) => Ok(()),
+        (code, _, e) => Err(format!("{} {}: exit {}: {}", PODMAN, args[0], code, e.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim())),
+    }
+}
+
+/// The command that makes an agent's container and runs its own in it
+fn in_container(session: &str, dir: &str, ws: Option<&Workspace>, reads: &[String], cmd: Vec<String>) -> Vec<String> {
+    let (key, token) = STATE.with(|st| (st.key.clone(), st.github_token.clone()));
+    let mut all = strs(&[PODMAN, "run", session, "--runner", &key, "--dir", dir, "--token", &token]);
+    if let Some(w) = ws {
+        all.extend(strs(&["--workspace", &w.dir]));
+    }
+    for r in reads {
+        all.extend(strs(&["--read", r]));
+    }
+    all.push("--".to_string());
+    all.extend(cmd);
+    all
+}
+
+/// Remove this runner's containers that no agent of its has: ones whose agent ended, or crashed and
+/// waits, with no runner up to see it. Done when it starts, and when who has one changes
+fn reap(mine: &[&Value]) {
+    if !STATE.with(|st| st.containers) {
+        return;
+    }
+    let live: BTreeSet<String> = mine
+        .iter()
+        .filter(|a| contained(a))
+        .filter(|a| match text(field(a, "status")).as_str() {
+            "ended" => false,
+            "crashed" => goes_on(a),
+            _ => true,
+        })
+        .map(|a| session_name(&text(field(a, "name")), &text(field(a, "id"))))
+        .collect();
+    if STATE.with(|st| st.kept.as_ref() == Some(&live)) {
+        return;
+    }
+    let key = STATE.with(|st| st.key.clone());
+    let mut args = vec!["reap", &key];
+    args.extend(live.iter().map(|l| l.as_str()));
+    if let Err(e) = podman(&args) {
+        log(format!("agent-runner: containers may be left over: {}", e));
+    }
+    STATE.with_mut(|st| st.kept = Some(live));
+}
+
+/// An agent's end: its container goes, and its build output, and then it's told, so one whose runner stops in between
 /// is still running to the next, which does both
 fn end(a: &Value, id: &str, session: &str, why: &str) {
     if STATE.with(|st| st.done.contains(&(id.to_string(), "ended".to_string()))) {
         return;
+    }
+    if contained(a) && STATE.with(|st| st.containers) {
+        if let Err(e) = podman(&["stop", session]) {
+            log(format!("agent-runner: {}", e));
+        }
     }
     if let Some(w) = workspace(a, session) {
         sweep(&w);
@@ -451,20 +628,29 @@ fn clean(a: &Value, id: &str, session: &str) {
     // once for each time it's asked: two asks may arrive together, and each is owed an answer
     let once = format!("cleaned {:?} of {:?}", field(a, "cleaned"), field(a, "cleans"));
     let tell = |_: &str, _: &str, why: &str| tell_as(id, &once, "cleaned", why, None);
-    let Some(w) = workspace(a, session) else { return tell(id, "cleaned", "kept: it has no workspace") };
+    let ws = workspace(a, session);
+    if ws.is_none() && !contained(a) {
+        return tell(id, "cleaned", "kept: it has no workspace");
+    }
     let force = text(field(a, "clean")) == "asked force";
     if !force {
-        if let Some(why) = would_lose(&w) {
+        if let Some(why) = ws.as_ref().and_then(would_lose) {
             return tell(id, "cleaned", &format!("kept: {} (/clean force removes it anyway)", why));
         }
     }
-    match remove(&w, force) {
+    let removed = ws.map_or(Ok(()), |w| remove(&w, force)).and_then(|_| if contained(a) { podman(&["clean", session]) } else { Ok(()) });
+    match removed {
         Ok(()) => tell(id, "cleaned", "done"),
         Err(e) => tell(id, "cleaned", &format!("kept: {}", e)),
     }
 }
 
-fn start(a: &Value, id: &str, session: &str) {
+/// Start an agent; or, `again`, one that crashed
+fn start(a: &Value, id: &str, session: &str, again: bool) {
+    let boxed = contained(a);
+    if boxed && !STATE.with(|st| st.containers) {
+        return tell(id, "ended", "this runner runs no agents in containers");
+    }
     let ws = workspace(a, session);
     let dir = match &ws {
         Some(w) => {
@@ -479,59 +665,110 @@ fn start(a: &Value, id: &str, session: &str) {
         // tmux would start it in the home directory instead: don't
         return tell(id, "ended", &format!("no such directory: {}", dir));
     }
-    let cmd = command(a);
+    let mut cmd = command(a, again);
     if cmd.is_empty() {
         return tell(id, "ended", "nothing to run");
+    }
+    if boxed {
+        let reads: Vec<String> = text(field(a, "reads")).split_whitespace().map(here).collect();
+        if let Some(r) = reads.iter().find(|r| !is_dir(r)) {
+            return tell(id, "ended", &format!("no such directory: {}", r));
+        }
+        cmd = in_container(session, &dir, ws.as_ref(), &reads, cmd);
     }
     let target = pane_of(session);
     // the session first, holding a placeholder; then keep its end (remain-on-exit); then the
     // agent in place of the placeholder. So even an agent that exits at once leaves its status
     let mut args: Vec<&str> = vec!["new-session", "-d", "-s", session, "-c", &dir, "cat"];
     args.extend([";", "set-option", "-t", &target, "remain-on-exit", "on"]);
-    if text(field(a, "run")) == "claude-code" {
+    if is_claude(a) {
         args.extend([";", "set-option", "-t", &target, activity::HOOKED, "yes"]);
     }
     args.extend([";", "respawn-pane", "-k", "-t", &target, "-c", &dir]);
     args.extend(cmd.iter().map(|c| c.as_str()));
     match tmux(&args) {
-        Ok((0, _)) => tell_with(id, "running", session, ws.as_ref()),
-        Ok((code, _)) => match pane(session) {
-            Pane::Gone => tell(id, "ended", &format!("couldn't start it (tmux exit {})", code)),
+        // it's running once its container is there
+        Ok((0, ..)) if boxed => {}
+        Ok((0, ..)) => tell_with(id, "running", session, ws.as_ref()),
+        Ok((code, _, e)) => match pane(session) {
+            Pane::Gone => tell(id, "ended", &format!("couldn't start it (tmux exit {}: {})", code, e.trim().replace('\n', " "))),
+            _ if boxed => {}
             _ => tell_with(id, "running", session, ws.as_ref()),
         },
         Err(e) => tell(id, "ended", &format!("couldn't start it: {}", e)),
     }
 }
 
+/// Whether an agent can go on after a crash: it has a conversation to go back to, and in a new
+/// container nothing of what died
+fn resumable(a: &Value) -> bool {
+    contained(a) && is_claude(a)
+}
+
+fn crash(a: &Value, id: &str, why: &str) {
+    tell_as(id, &format!("crashed {}", crashes(a) + 1), "crashed", why, None);
+}
+
 fn reconcile() -> Result<(), String> {
     let (me, agents) = (STATE.with(|st| st.key.clone()), call("agents", vec![])?);
     let mine: Vec<&Value> = items(&agents).iter().filter(|a| text(field(a, "runner")) == me).collect();
+    reap(&mine);
     for a in mine {
         let id = text(field(a, "id"));
         let session = session_name(&text(field(a, "name")), &id);
         match text(field(a, "status")).as_str() {
             "starting" => match pane(&session) {
-                // a runner before this one started it
+                // its container is being made
+                Pane::Alive(ref said) if contained(a) && !said.up => {}
+                Pane::Dead(_, ref said) if contained(a) && !said.up => {
+                    end(a, &id, &session, if said.why.is_empty() { "couldn't make its container" } else { &said.why });
+                    kill(&session);
+                }
+                // it's up, or a runner before this one started it
                 Pane::Alive(_) | Pane::Dead(..) => tell_with(&id, "running", &session, workspace(a, &session).as_ref()),
-                Pane::Gone if !STATE.with(|st| st.done.contains(&(id.clone(), "running".to_string()))) => start(a, &id, &session),
+                Pane::Gone if !STATE.with(|st| st.done.contains(&(id.clone(), "running".to_string()))) => start(a, &id, &session, false),
                 Pane::Gone => {}
             },
             "running" => match pane(&session) {
-                Pane::Alive(doing) => {
-                    tell_activity(a, &id, doing);
+                Pane::Alive(said) => {
+                    tell_activity(a, &id, said.doing);
                 }
                 // the last it said first (its result, perhaps), and its end once that's shown
-                Pane::Dead(_, ref doing) if !tell_activity(a, &id, doing.clone()) => {}
-                Pane::Dead(status, _) => {
-                    end(a, &id, &session, &format!("exited {}", status));
-                    let _ = tmux(&["kill-session", "-t", &format!("={}", session)]);
+                Pane::Dead(_, ref said) if !tell_activity(a, &id, said.doing.clone()) => {}
+                Pane::Dead(status, said) => {
+                    let why = if said.why.is_empty() { format!("exited {}", status) } else { said.why };
+                    // no container for one that's to go on isn't its end either
+                    if resumable(a) && (killed(&status) || (status == NO_CONTAINER && crashes(a) > 0)) {
+                        // its pane stays, to be looked at, until it goes on
+                        crash(a, &id, &why);
+                    } else {
+                        end(a, &id, &session, &why);
+                        kill(&session);
+                    }
                 }
+                Pane::Gone if resumable(a) => crash(a, &id, "its session is gone"),
                 Pane::Gone => end(a, &id, &session, "its session is gone"),
             },
+            "crashed" if goes_on(a) => {
+                let n = crashes(a);
+                let trying = (id.clone(), format!("trying {}", n));
+                match pane(&session) {
+                    Pane::Alive(ref said) if !said.up => {}
+                    Pane::Dead(..) | Pane::Gone if !STATE.with(|st| st.done.contains(&trying)) => {
+                        kill(&session);
+                        STATE.with_mut(|st| st.done.insert(trying));
+                        start(a, &id, &session, true);
+                    }
+                    // and if that's over already, it's crashed again, or ended
+                    _ => tell_as(&id, &format!("resumed {}", n), "resumed", "", None),
+                }
+            }
+            // it waits to be asked for, or stopped
+            "crashed" => {}
             "stopping" => {
                 let had = !text(field(a, "session")).is_empty();
                 if !matches!(pane(&session), Pane::Gone) {
-                    let _ = tmux(&["kill-session", "-t", &format!("={}", session)]);
+                    kill(&session);
                 }
                 end(a, &id, &session, if had { "stopped" } else { "stopped before it started" });
             }
@@ -554,8 +791,28 @@ fn init(_config: Value) -> Value {
 }
 
 #[export(name = "ntwk:agents/runner.setup")]
-fn setup(core: String, name: String, socket: String, workspaces: String) -> Value {
-    STATE.set(State { core, key: String::new(), socket, workspaces, done: BTreeSet::new(), told: BTreeMap::new() });
+fn setup(core: String, name: String, socket: String, workspaces: String, containers: bool, github_token: String) -> Value {
+    let github_token = here(if github_token.is_empty() { GITHUB_TOKEN } else { &github_token });
+    // one with a name is a test's, or for someone who keeps it apart: nothing's elsewhere
+    let named = !socket.is_empty() && !socket.starts_with(|c| c == '/' || c == '~');
+    let (socket, elsewhere) = if named {
+        (strs(&["-L", &socket]), Vec::new())
+    } else {
+        let usual = match usual_sockets() {
+            Ok(u) => u,
+            Err(e) => return answer(Err(e), ValueType::String),
+        };
+        let own = if socket.is_empty() { usual[0].clone() } else { here(&socket) };
+        let mut others: Vec<String> = Vec::new();
+        for u in usual {
+            if u != own && !others.contains(&u) {
+                others.push(u);
+            }
+        }
+        (vec!["-S".to_string(), own], others)
+    };
+    let socket = [socket[0].clone(), socket[1].clone()];
+    STATE.set(State { core, key: String::new(), socket, elsewhere, found: BTreeMap::new(), containers, github_token, kept: None, workspaces, done: BTreeSet::new(), told: BTreeMap::new() });
     let r = call("announce", vec![s(&name)]).and_then(|k| match k {
         Value::String(k) => Ok(k),
         other => Err(format!("announce: {:?}", other)),

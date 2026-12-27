@@ -32,7 +32,7 @@ pub struct Agent {
     pub run: String,
     pub dir: String,
     pub prompt: String,
-    /// starting, running, stopping or ended
+    /// starting, running, crashed, stopping or ended
     pub status: String,
     /// its tmux session, once running
     pub session: String,
@@ -55,6 +55,17 @@ pub struct Agent {
     pub clean: String,
     /// how many times its workspace's removal has been asked for
     pub cleans: u32,
+    /// it runs in a container of its own, with limits
+    pub container: bool,
+    /// in one: the folders it may read besides its own
+    pub reads: Vec<String>,
+    /// the tmux socket its session is on, a full path; empty: tmux's own, or its runner didn't say
+    pub socket: String,
+    /// how many times it has crashed, and why the last time
+    pub crashes: u32,
+    pub crash: String,
+    /// crashed, and asked to be resumed
+    pub resume: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -63,14 +74,42 @@ pub struct Runner {
     pub name: String,
 }
 
+/// An agent to start. Only `name`, `runner` and `run` are always needed, and `dir` or `repos`
+#[derive(Debug, Clone, Default)]
+pub struct Start {
+    pub name: String,
+    /// its key
+    pub runner: String,
+    /// claude-code (the prompt is its first message) or command (the prompt is its command line)
+    pub run: String,
+    pub prompt: String,
+    /// where it runs, if it has no workspace
+    pub dir: String,
+    /// for a workspace of its own: a worktree of each repo (full paths on the runner's machine, or
+    /// `~/` for its home), from `base` (empty: each repo's HEAD), on a branch of its own, side by side
+    /// as the repos are. It starts in the first
+    pub repos: Vec<String>,
+    pub base: String,
+    /// what it's for: a ticket's id
+    pub r#for: String,
+    /// in a container of its own, with limits
+    pub container: bool,
+    /// and there, folders it may read besides its own
+    pub reads: Vec<String>,
+}
+
 /// To be a runner: what it's called, and the tmux socket its agents' sessions are on
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct RunnerOptions {
     pub name: String,
-    /// `tmux -L <socket>`; none: tmux's own (what `tmux attach` finds)
+    /// a full path (`tmux -S`), or a name (`tmux -L`); none: `$XDG_RUNTIME_DIR/tmux-<uid>/default`
     pub socket: Option<String>,
     /// where agents' workspaces go; none: beside an agent's first repo, in `.agents`
     pub workspaces: Option<PathBuf>,
+    /// it may run agents in containers, with ntwk-agents-podman, which has to be on its PATH
+    pub containers: bool,
+    /// the file with the GitHub token those get; none: `~/.config/ntwk-agents/github-token`
+    pub github_token: Option<PathBuf>,
 }
 
 /// What to run
@@ -102,6 +141,9 @@ impl Options {
 /// Where a core syncs that others needn't find: any free port, unlisted. For an app that's gone
 /// again soon, as every core keeps trying the addresses it has found
 pub const UNLISTED: &str = "127.0.0.1:0";
+
+/// What an agent's genesis says for one in a container
+const CONTAINER: &str = "container";
 
 /// How often an unlisted core looks for others
 const LOOK: Duration = Duration::from_secs(1);
@@ -198,7 +240,7 @@ impl App {
         .map_err(|e| e.to_string())?;
         let listen = vec![opts.sync.clone()];
         let runtime = runtime::start(&home, &opts.keys, listen.clone(), logs)?;
-        let root = runtime.spawn_root(&home, listen, opts.runner.is_some(), opts.as_coordinator).await?;
+        let root = runtime.spawn_root(&home, listen, opts.runner.is_some(), opts.runner.as_ref().is_some_and(|r| r.containers), opts.as_coordinator).await?;
         let (name, socket, workspaces) = match &opts.runner {
             Some(r) => (r.name.clone(), r.socket.clone().unwrap_or_default(), r.workspaces.as_ref().map(|w| w.to_string_lossy().into_owned()).unwrap_or_default()),
             None => (String::new(), String::new(), String::new()),
@@ -206,6 +248,9 @@ impl App {
         let (at, sync, node) = (s(&home.to_string_lossy()), s(&opts.sync), s(ntwk_host::NODE_MANIFEST));
         if opts.as_coordinator {
             runtime::call(&root, "ntwk:agents/app.setup-as-coordinator", vec![at, sync, node]).await?;
+        } else if let Some(r) = opts.runner.as_ref().filter(|r| r.containers) {
+            let token = r.github_token.as_ref().map(|t| t.to_string_lossy().into_owned()).unwrap_or_default();
+            runtime::call(&root, "ntwk:agents/app.setup-with-containers", vec![at, sync, s(&name), s(&socket), s(&workspaces), s(&token), node]).await?;
         } else {
             runtime::call(&root, "ntwk:agents/app.setup", vec![at, sync, s(&name), s(&socket), s(&workspaces), node]).await?;
         }
@@ -283,6 +328,12 @@ impl App {
                 r#for: string(field(a, "for")),
                 clean: string(field(a, "clean")),
                 cleans: if let Some(Value::U32(n)) = field(a, "cleans") { *n } else { 0 },
+                container: string(field(a, "within")) == CONTAINER,
+                reads: string(field(a, "reads")).split_whitespace().map(String::from).collect(),
+                socket: string(field(a, "socket")),
+                crashes: if let Some(Value::U32(n)) = field(a, "crashes") { *n } else { 0 },
+                crash: string(field(a, "crash")),
+                resume: matches!(field(a, "resume"), Some(Value::Bool(true))),
             })
             .collect())
     }
@@ -295,23 +346,28 @@ impl App {
     /// Start an agent on a runner: `run` is claude-code (the prompt its first message) or command
     /// (the prompt its command line). Answers its id
     pub async fn start(&self, name: &str, runner: &str, run: &str, dir: &str, prompt: &str) -> Result<String, String> {
-        self.call("start", vec![s(name), s(runner), s(run), s(dir), s(prompt), list(&[]), s(""), s("")]).await.map(text)
+        self.start_agent(&Start { name: name.into(), runner: runner.into(), run: run.into(), dir: dir.into(), prompt: prompt.into(), ..Start::default() }).await
+    }
+
+    /// Start an agent. Answers its id
+    pub async fn start_agent(&self, a: &Start) -> Result<String, String> {
+        let within = if a.container { CONTAINER } else { "" };
+        self.call("start", vec![s(&a.name), s(&a.runner), s(&a.run), s(&a.dir), s(&a.prompt), list(&a.repos), s(&a.base), s(&a.r#for), s(within), list(&a.reads)]).await.map(text)
+    }
+
+    /// Go on with an agent that crashed: its runner does by itself the first time only
+    pub async fn resume(&self, agent: &str) -> Result<String, String> {
+        self.call("resume", vec![s(agent)]).await.map(text)
     }
 
     /// Start an agent in a workspace of its own: a worktree of each repo (full paths on the
     /// runner's machine, or `~/` for its home), from `base` (empty: each repo's HEAD), on a branch of its own, side by side as the repos are. It starts
     /// in the first. Answers its id
     pub async fn start_in(&self, name: &str, runner: &str, run: &str, repos: &[String], base: &str, prompt: &str) -> Result<String, String> {
-        self.start_for("", name, runner, run, repos, base, prompt).await
-    }
-
-    /// The same, for a ticket (its id), which the agent's start then says for good
-    #[allow(clippy::too_many_arguments)]
-    pub async fn start_for(&self, ticket: &str, name: &str, runner: &str, run: &str, repos: &[String], base: &str, prompt: &str) -> Result<String, String> {
         if repos.is_empty() {
             return Err("a workspace needs a repo".to_string());
         }
-        self.call("start", vec![s(name), s(runner), s(run), s(""), s(prompt), list(repos), s(base), s(ticket)]).await.map(text)
+        self.start_agent(&Start { name: name.into(), runner: runner.into(), run: run.into(), repos: repos.into(), base: base.into(), prompt: prompt.into(), ..Start::default() }).await
     }
 
     /// Remove an ended agent's workspace. Unless forced, its runner keeps it if that would lose

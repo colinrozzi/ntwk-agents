@@ -99,12 +99,16 @@
               doCheck = false;
               meta.mainProgram = "ntwk-agents";
             };
+        } // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          # What a runner needs on its PATH to run agents in containers: ntwk-agents-podman, and the
+          # agents' image, which is this package's to keep
+          podman = import ./podman/image.nix { inherit pkgs; };
         });
 
       # What build.sh and the tests need
       devShells = eachSystem (pkgs: ntwkPkgs: {
         default = pkgs.mkShell {
-          packages = [ ntwkPkgs.ntwk-compose ] ++ (with pkgs; [ cargo rustc clippy rustfmt lld pkg-config ]);
+          packages = [ ntwkPkgs.ntwk-compose ] ++ (with pkgs; [ cargo rustc clippy rustfmt lld pkg-config jq ]);
           buildInputs = [ pkgs.openssl ] ++ lib.optional pkgs.stdenv.hostPlatform.isDarwin pkgs.libiconv;
           # build.sh stops on this
           NTWK_MISMATCH = mismatch;

@@ -54,6 +54,8 @@ const RUNNER_KEY: &str = "ntwk-runner";
 const COORDINATOR_KEY: &str = "ntwk-coordinator";
 /// The most parents an event names
 const MAX_PARENTS: usize = 16;
+/// Where an agent may run, but for its runner's own way
+const CONTAINER: &str = "container";
 /// What an agent can be doing
 const ACTIVITIES: [&str; 3] = ["working", "idle", "waiting"];
 
@@ -96,6 +98,16 @@ struct Agent {
     clean_force: bool,
     clean_done: u32,
     clean_why: String,
+    /// container, or "" for its runner's own way
+    within: String,
+    reads: String,
+    socket: String,
+    /// crashed events, and resumed events since: one more of the first while it's crashed
+    crashes: u32,
+    resumes: u32,
+    crash: String,
+    /// it's crashed, and has been asked to be resumed
+    resume: bool,
 }
 
 impl Agent {
@@ -112,6 +124,8 @@ impl Agent {
             "ended"
         } else if self.stop {
             "stopping"
+        } else if self.crashes > self.resumes {
+            "crashed"
         } else if !self.session.is_empty() {
             "running"
         } else {
@@ -220,12 +234,13 @@ impl Machine {
             "agent" if genesis => {
                 self.here = true;
                 self.kind = "agent".to_string();
-                self.agent = Agent { name: f("name"), author: e.author.clone(), runner: f("runner"), run: f("run"), dir: f("dir"), prompt: e.rest.clone(), repos: f("repos"), base: f("base"), what_for: Some(f("for")).filter(|x| is_id(x)).unwrap_or_default(), ..Agent::default() };
+                self.agent = Agent { name: f("name"), author: e.author.clone(), runner: f("runner"), run: f("run"), dir: f("dir"), prompt: e.rest.clone(), repos: f("repos"), base: f("base"), what_for: Some(f("for")).filter(|x| is_id(x)).unwrap_or_default(), within: Some(f("in")).filter(|x| x == CONTAINER).unwrap_or_default(), reads: f("reads"), ..Agent::default() };
             }
             "running" if self.kind == "agent" && e.author == self.agent.runner && self.agent.why.is_none() => {
                 self.agent.session = f("session");
                 self.agent.workspace = f("workspace");
                 self.agent.branch = f("branch");
+                self.agent.socket = f("socket");
             }
             "activity" if self.kind == "agent" && e.author == self.agent.runner && self.agent.why.is_none() && ACTIVITIES.contains(&f("is").as_str()) => {
                 self.agent.activity = f("is");
@@ -240,6 +255,16 @@ impl Machine {
                 self.agent.clean_why = f("why");
             }
             "stop" if self.kind == "agent" && e.author == self.agent.author => self.agent.stop = true,
+            "crashed" if self.kind == "agent" && e.author == self.agent.runner && self.agent.why.is_none() && self.agent.crashes == self.agent.resumes => {
+                self.agent.crashes += 1;
+                self.agent.crash = f("why");
+                self.agent.resume = false;
+            }
+            "resume" if self.kind == "agent" && e.author == self.agent.author && self.agent.crashes > self.agent.resumes => self.agent.resume = true,
+            "resumed" if self.kind == "agent" && e.author == self.agent.runner && self.agent.crashes > self.agent.resumes => {
+                self.agent.resumes += 1;
+                self.agent.resume = false;
+            }
             "ended" if self.kind == "agent" && e.author == self.agent.runner && self.agent.why.is_none() => {
                 self.agent.why = Some(f("why"));
             }
@@ -403,6 +428,12 @@ fn agent_value(m: &Machine) -> Value {
             ("clean", s(&a.clean())),
             ("cleans", Value::U32(a.clean_asked)),
             ("cleaned", Value::U32(a.clean_done)),
+            ("within", s(&a.within)),
+            ("reads", s(&a.reads)),
+            ("socket", s(&a.socket)),
+            ("crashes", Value::U32(a.crashes)),
+            ("crash", s(&a.crash)),
+            ("resume", Value::Bool(a.resume)),
         ],
     )
 }
@@ -418,12 +449,14 @@ fn heads(agent: &str, what: &str) -> Result<Vec<String>, String> {
     STATE.with(|st| {
         let m = st.machines.get(agent).filter(|m| m.kind == "agent").ok_or("no such agent")?;
         let a = &m.agent;
-        let by_author = what == "stop" || what == "clean";
+        let by_author = matches!(what, "stop" | "clean" | "resume");
         match what {
             "clean" if a.why.is_none() => return Err("it hasn't ended: stop it first".to_string()),
-            "clean" if a.repos.is_empty() => return Err("it has no workspace".to_string()),
+            "clean" if a.repos.is_empty() && a.within.is_empty() => return Err("it has no workspace".to_string()),
             "clean" | "cleaned" => {}
             _ if a.why.is_some() => return Err("it has ended".to_string()),
+            "resume" | "resumed" if a.crashes == a.resumes => return Err("it hasn't crashed".to_string()),
+            "crashed" if a.crashes > a.resumes => return Err("it has crashed already".to_string()),
             _ => {}
         }
         let writer = st.coordinator.as_ref().unwrap_or(&st.me);
@@ -522,7 +555,7 @@ fn is_full(path: &str) -> bool {
 }
 
 #[export(name = "ntwk:agents/rules.start")]
-fn start(name: String, runner: String, run: String, dir: String, prompt: String, repos: Vec<String>, base: String, what_for: String) -> Value {
+fn start(name: String, runner: String, run: String, dir: String, prompt: String, repos: Vec<String>, base: String, what_for: String, within: String, reads: Vec<String>) -> Value {
     string((|| {
         set_up()?;
         let name = one_line("a name", &name)?;
@@ -540,6 +573,21 @@ fn start(name: String, runner: String, run: String, dir: String, prompt: String,
             x if is_id(x) => format!("for {}\n", x),
             _ => return Err("what an agent is for is an id: 64 hex".to_string()),
         };
+        let mut isolation = match within.as_str() {
+            "" if reads.is_empty() => String::new(),
+            "" => return Err("folders to read are for an agent in a container: elsewhere it can read what you can".to_string()),
+            CONTAINER => format!("in {}\n", CONTAINER),
+            _ => return Err("an agent runs in a container, or as its runner runs them".to_string()),
+        };
+        if !reads.is_empty() {
+            for r in &reads {
+                // a colon or comma would end the path in a container's mounts
+                if !is_full(r) || r.contains(|c: char| c.is_whitespace() || c == ':' || c == ',') {
+                    return Err(format!("a folder to read is a full path, or one from the runner's home (~/), without spaces, colons or commas: {}", r));
+                }
+            }
+            isolation.push_str(&format!("reads {}\n", one_line("the folders to read", &reads.join(" "))?));
+        }
         // with repos, the runner makes its directory: the workspace
         let mut workspace = String::new();
         let dir = if repos.is_empty() {
@@ -564,7 +612,7 @@ fn start(name: String, runner: String, run: String, dir: String, prompt: String,
         if run == "command" && prompt.trim().is_empty() {
             return Err("a command agent needs its command".to_string());
         }
-        publish(signer(), None, Vec::new(), format!("kind agent\nname {}\nrunner {}\nrun {}\ndir {}\n{}{}nonce {:016x}\n\n{}", name, runner, run, dir, workspace, what_for, random_u64(), prompt))
+        publish(signer(), None, Vec::new(), format!("kind agent\nname {}\nrunner {}\nrun {}\ndir {}\n{}{}{}nonce {:016x}\n\n{}", name, runner, run, dir, workspace, what_for, isolation, random_u64(), prompt))
     })())
 }
 
@@ -614,12 +662,15 @@ fn announce(name: String) -> Value {
 }
 
 #[export(name = "ntwk:agents/rules.running")]
-fn running(agent: String, session: String, workspace: String, branch: String) -> Value {
+fn running(agent: String, session: String, workspace: String, branch: String, socket: String) -> Value {
     string((|| {
         let session = one_line("a session", &session)?;
         let mut body = format!("kind running\nsession {}\n", session);
         if !workspace.is_empty() {
             body.push_str(&format!("workspace {}\nbranch {}\n", one_line("a workspace", &workspace)?, one_line("a branch", &branch)?));
+        }
+        if !socket.is_empty() {
+            body.push_str(&format!("socket {}\n", one_line("a socket", &socket)?));
         }
         let parents = heads(&agent, "running")?;
         publish(RUNNER_KEY, Some(&agent), parents, body)
@@ -644,6 +695,31 @@ fn ended(agent: String, why: String) -> Value {
         let why = one_line("why it ended", &why)?;
         let parents = heads(&agent, "ended")?;
         publish(RUNNER_KEY, Some(&agent), parents, format!("kind ended\nwhy {}\n", why))
+    })())
+}
+
+#[export(name = "ntwk:agents/rules.crashed")]
+fn crashed(agent: String, why: String) -> Value {
+    string((|| {
+        let why = one_line("why it crashed", &why)?;
+        let parents = heads(&agent, "crashed")?;
+        publish(RUNNER_KEY, Some(&agent), parents, format!("kind crashed\nwhy {}\n", why))
+    })())
+}
+
+#[export(name = "ntwk:agents/rules.resume")]
+fn resume(agent: String) -> Value {
+    string((|| {
+        let parents = heads(&agent, "resume")?;
+        publish(signer(), Some(&agent), parents, "kind resume\n".to_string())
+    })())
+}
+
+#[export(name = "ntwk:agents/rules.resumed")]
+fn resumed(agent: String) -> Value {
+    string((|| {
+        let parents = heads(&agent, "resumed")?;
+        publish(RUNNER_KEY, Some(&agent), parents, "kind resumed\n".to_string())
     })())
 }
 

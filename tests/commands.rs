@@ -85,7 +85,7 @@ impl World {
             home: self.at(&format!("runner-{name}")),
             keys: self.at(keys),
             sync: ntwk_syncer::free_address().unwrap(),
-            runner: Some(RunnerOptions { name: name.into(), socket: Some(self.socket.clone()), workspaces: None }),
+            runner: Some(RunnerOptions { name: name.into(), socket: Some(self.socket.clone()), ..RunnerOptions::default() }),
             peers_dir: Some(self.at("peers/agents")),
             as_coordinator: false,
         })
@@ -556,4 +556,55 @@ async fn the_coordinator_signs_what_it_starts_and_hands_over() {
     assert!(err(&o).contains(&format!("  ntwk-tickets status --as coordinator {t} in-progress")), "{o:?}");
     w.ok(&["stop", "--as", "coordinator", "fixer"]).await;
     assert_eq!(w.ok(&["clean", "--as", "coordinator", "fixer", "force"]).await, "workspace removed");
+}
+
+/// The runner as a process, so with an environment of its own; its agents' sessions are on the
+/// socket it names, whatever TMUX_TMPDIR says, and ones on tmux's own are still found
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_runner_names_its_socket_and_finds_sessions_from_before_it_did() {
+    let w = World::new("socket");
+    let (run, tmp) = (w.at("run"), w.at("tmp"));
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::create_dir_all(&tmp).unwrap();
+    let uid = out(&Command::new("id").arg("-u").output().unwrap());
+    let (own, before) = (run.join(format!("tmux-{uid}/default")), tmp.join(format!("tmux-{uid}/default")));
+    let _servers = [ServerAt(own.clone()), ServerAt(before.clone())];
+    let start = || {
+        let mut c = w.command(&["runner", "--name", "test"]);
+        c.env("NTWK_AGENTS_HOME", w.at("runner")).env("XDG_RUNTIME_DIR", &run).env("TMUX_TMPDIR", &tmp).env_remove("TMUX");
+        Kill(c.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap())
+    };
+    let r = start();
+    // the peers folder is made when it's up
+    for _ in 0..300 {
+        if std::fs::read_dir(w.at("peers/agents")).is_ok_and(|mut d| d.next().is_some()) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let line = w.ok(&["run", "sleeper", &w.work(), "sleep", "300"]).await;
+    let s = line.strip_prefix(&format!("tmux -S {} attach -t ", own.display())).unwrap_or_else(|| panic!("{line}")).to_string();
+    let has = |at: &Path| Command::new("tmux").arg("-S").arg(at).args(["has-session", "-t", &format!("={s}")]).stderr(Stdio::null()).status().unwrap().success();
+    assert!(has(&own) && !has(&before));
+
+    // as if a runner before this had started it, where TMUX_TMPDIR said
+    drop(r);
+    let moved = Command::new("tmux").env("TMUX_TMPDIR", &tmp).env_remove("TMUX").args(["new-session", "-d", "-s", &s, "sleep", "300"]).status().unwrap();
+    assert!(moved.success() && has(&before));
+    drop(ServerAt(own.clone()));
+    assert!(!has(&own));
+    let _r = start();
+    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+    assert_eq!(w.json("ls").await[0]["status"], "running", "it's found");
+    assert_eq!(w.ok(&["stop", "sleeper"]).await, "ended: stopped");
+    assert!(!has(&before), "and stopped there");
+}
+
+/// A tmux server at a path: gone however the test ends
+struct ServerAt(PathBuf);
+
+impl Drop for ServerAt {
+    fn drop(&mut self) {
+        let _ = Command::new("tmux").arg("-S").arg(&self.0).arg("kill-server").output();
+    }
 }

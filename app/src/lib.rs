@@ -59,6 +59,8 @@ struct State {
     runner_name: String,
     socket: String,
     workspaces: String,
+    /// it may run agents in containers, which get the GitHub token in this file ("": the usual one)
+    containers: Option<String>,
     /// its core signs as the coordinator, with a key of its own
     as_coordinator: bool,
     node: String,
@@ -167,13 +169,13 @@ fn start_core() -> Result<String, String> {
 }
 
 fn start_runner() -> Result<(), String> {
-    let (core, name, socket, workspaces) = STATE.with(|st| (st.core.clone(), st.runner_name.clone(), st.socket.clone(), st.workspaces.clone()));
+    let (core, name, socket, workspaces, containers) = STATE.with(|st| (st.core.clone(), st.runner_name.clone(), st.socket.clone(), st.workspaces.clone(), st.containers.clone()));
     if name.is_empty() {
         return Ok(());
     }
-    let id = spawn(RUNNER_MANIFEST.to_string())?;
+    let id = spawn(RUNNER_MANIFEST.replace("{containers}", if containers.is_some() { ", \"ntwk-agents-podman\"" } else { "" }))?;
     STATE.with_mut(|st| st.runner = id.clone());
-    call(&id, "ntwk:agents/runner.setup", vec![s(&core), s(&name), s(&socket), s(&workspaces)]).map(|_| ())
+    call(&id, "ntwk:agents/runner.setup", vec![s(&core), s(&name), s(&socket), s(&workspaces), Value::Bool(containers.is_some()), s(&containers.unwrap_or_default())]).map(|_| ())
 }
 
 /// Stop a child this actor is about to replace
@@ -221,13 +223,18 @@ fn setup(home: String, sync: String, runner: String, socket: String, workspaces:
     set_up(State { runner_name: runner, socket, workspaces, ..fresh(home, sync, node_manifest) })
 }
 
+#[export(name = "ntwk:agents/app.setup-with-containers")]
+fn setup_with_containers(home: String, sync: String, runner: String, socket: String, workspaces: String, github_token: String, node_manifest: String) -> Value {
+    set_up(State { runner_name: runner, socket, workspaces, containers: Some(github_token), ..fresh(home, sync, node_manifest) })
+}
+
 #[export(name = "ntwk:agents/app.setup-as-coordinator")]
 fn setup_as_coordinator(home: String, sync: String, node_manifest: String) -> Value {
     set_up(State { as_coordinator: true, ..fresh(home, sync, node_manifest) })
 }
 
 fn fresh(home: String, sync: String, node_manifest: String) -> State {
-    State { node_manifest, home, sync, runner_name: String::new(), socket: String::new(), workspaces: String::new(), as_coordinator: false, node: String::new(), core: String::new(), runner: String::new(), stopping: Vec::new(), restarts: 0 }
+    State { node_manifest, home, sync, runner_name: String::new(), socket: String::new(), workspaces: String::new(), containers: None, as_coordinator: false, node: String::new(), core: String::new(), runner: String::new(), stopping: Vec::new(), restarts: 0 }
 }
 
 fn set_up(state: State) -> Value {
