@@ -13,7 +13,7 @@ default until this is proven.
 
 ## As built
 
-An agent's start asks for it (`--container`: `in container` in its genesis). Its tmux pane runs
+An agent's start asks for it (`--container`: `in container` in the event that starts it). Its tmux pane runs
 `ntwk-agents-podman run ... -- claude ...`, on the host: that makes the container, runs Claude Code in it with
 `podman exec`, and removes it after. So the runner runs one program more, and never podman itself. The program
 says in options of the session when the agent is up, what it's doing (from the file the hooks write), and how it ended.
@@ -26,7 +26,7 @@ Where this differs from the design below:
 | after three crashes in ten minutes, `ended` | resumed by itself once; after that it's `crashed`, and waits for you to `resume` or `stop` it. Each is an event |
 | a crash the runner recovers from publishes an activity | `crashed` and `resumed` are events, so it's on record |
 | all of `~/.local/share/ntwk`, read-only | the peers folder, and only the keys `ntwk-me` and `ntwk-runner` |
-| | a start may name folders to read (`--read`), read-only, on record in its genesis |
+| | a start may name folders to read (`--read`), read-only, on record in its start |
 | | without a token file, no GitHub credentials. With one, the token is in the environment of the agent's command only: not in a file, nor in `podman inspect` |
 
 Not built: a check that the disk isn't nearly full, and a limit on the shared cargo and nix caches in

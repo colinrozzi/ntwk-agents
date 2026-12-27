@@ -1,11 +1,12 @@
-//! What an agent is doing (working, idle or waiting, and a few words), as it says itself in an
-//! option of its tmux session; and the hooks with which Claude Code says it.
+//! What an agent is doing (working, idle, waiting, done or blocked, and a few words), as it says itself
+//! in an option of its tmux session; the hooks with which Claude Code says it; and whether it has
+//! gone silent.
 
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-/// The option an agent sets on its session: `<working|idle|waiting> <a few words>`
+/// The option an agent sets on its session: `<working|idle|waiting|done|blocked> <a few words>`
 pub const OPTION: &str = "@ntwk-activity";
 /// The option the runner sets on a session it gave hooks, so it can tell they're silent
 pub const HOOKED: &str = "@ntwk-hooked";
@@ -13,20 +14,26 @@ pub const HOOKED: &str = "@ntwk-hooked";
 /// it, and why it ended, if the status doesn't say
 pub const UP: &str = "@ntwk-up";
 pub const WHY: &str = "@ntwk-why";
+/// When an agent last wrote anything to its terminal, as tmux has it, in seconds: its heartbeat. Claude
+/// Code at work writes there every second or so, also while a tool runs
+pub const HEARD: &str = "#{window_activity}";
 /// The most of its words that are published, in characters
 const MAX_NOTE: usize = 200;
 /// How long, in seconds, hooks may be silent from the start before that's news
-const SILENT: u64 = 15;
+const UNHEARD: u64 = 15;
+/// How long, in seconds, one that's working may write nothing before it's silent
+const SILENT: u64 = 600;
 
 /// What the option says: the activity and its note, on one line and shortened; none if it
-/// isn't one of the three
+/// isn't one of the five. A turn that's over is done, blocked or waiting if its last message says so
 pub fn read(said: &str) -> Option<(String, String)> {
     let words: Vec<&str> = said.split(|c: char| c.is_whitespace() || c.is_control()).filter(|w| !w.is_empty()).collect();
     let (is, note) = words.split_first()?;
-    if !["working", "idle", "waiting"].contains(is) {
+    if !["working", "idle", "waiting", "done", "blocked"].contains(is) {
         return None;
     }
     let note = note.join(" ");
+    let (is, note) = if *is == "idle" { stands(note) } else { (*is, note) };
     let short = match note.char_indices().nth(MAX_NOTE) {
         Some(_) => {
             let cut: String = note.chars().take(MAX_NOTE - 1).collect();
@@ -37,12 +44,33 @@ pub fn read(said: &str) -> Option<(String, String)> {
     Some((is.to_string(), short))
 }
 
+/// How an agent stands after a turn, by how its last message begins: `Done:`, `Blocked:` or `Waiting on`,
+/// in bold or not. Else it's idle: it stopped, and doesn't say why
+fn stands(said: String) -> (&'static str, String) {
+    let mark = |c| matches!(c, '*' | '_' | '#' | ' ');
+    let words = said.trim_start_matches(mark);
+    for (begins, is, keep) in [("done:", "done", 5), ("blocked:", "blocked", 8), ("waiting on ", "waiting", 8)] {
+        if words.get(..begins.len()).is_some_and(|w| w.eq_ignore_ascii_case(begins)) {
+            return (is, words[keep..].trim_start_matches(mark).to_string());
+        }
+    }
+    ("idle", said)
+}
+
+/// Since when an agent that said it's working has been silent, if that's too long: from the `times`
+/// unheard has, and HEARD. One that's idle or waiting has said that it'll be quiet
+pub fn silent(is: &str, times: &str, heard: &str) -> Option<String> {
+    let now = times.split_whitespace().next()?.parse::<u64>().ok()?;
+    let heard = heard.trim().parse::<u64>().ok()?;
+    (is == "working" && now.saturating_sub(heard) >= SILENT).then(|| heard.to_string())
+}
+
 /// An agent with hooks that has said nothing, from `<now> <its session's start> <HOOKED>`: Claude
 /// Code runs no hooks until its folder is trusted, so after a while it's likely asking that
 pub fn unheard(times: &str) -> Option<(String, String)> {
     let mut words = times.split_whitespace();
     let (now, since) = (words.next()?.parse::<u64>().ok()?, words.next()?.parse::<u64>().ok()?);
-    (words.next() == Some("yes") && now.saturating_sub(since) >= SILENT)
+    (words.next() == Some("yes") && now.saturating_sub(since) >= UNHEARD)
         .then(|| ("waiting".to_string(), "it hasn't started: it may be asking whether you trust its folder".to_string()))
 }
 

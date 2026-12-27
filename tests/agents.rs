@@ -193,7 +193,7 @@ async fn an_agent_works_in_a_workspace_of_its_own_beside_its_other_repos() {
 
     // the workspace outlives it, until it's cleaned
     p.front.clean(&id, false).await.unwrap();
-    let a = until_clean(&p.front, &id).await;
+    let a = until_clean(&p.front, &id, 1).await;
     assert_eq!(a.clean, "done");
     assert!(!ws.exists(), "its workspace is gone");
     for r in &rs {
@@ -219,7 +219,7 @@ async fn a_workspace_with_work_in_it_is_kept_unless_forced() {
 
     // it can't be cleaned while it's running, and only once asked for
     p.front.clean(&id, false).await.unwrap();
-    let a = until_clean(&p.front, &id).await;
+    let a = until_clean(&p.front, &id, 1).await;
     assert_eq!(a.clean, "kept: uncommitted changes in one (/clean force removes it anyway)");
     assert!(one.join("made.txt").exists());
 
@@ -227,19 +227,19 @@ async fn a_workspace_with_work_in_it_is_kept_unless_forced() {
     git(&one, &["add", "."]);
     git(&one, &["commit", "-qm", "made"]);
     p.front.clean(&id, false).await.unwrap();
-    let a = until_clean(&p.front, &id).await;
+    let a = until_clean(&p.front, &id, 2).await;
     assert_eq!(a.clean, "kept: 1 commit in one on no remote (/clean force removes it anyway)");
 
     // once main has it, nothing would be lost
     git(Path::new(&rs[0]), &["merge", "-q", "--ff-only", &a.branch]);
     p.front.clean(&id, false).await.unwrap();
-    assert_eq!(until_clean(&p.front, &id).await.clean, "done");
+    assert_eq!(until_clean(&p.front, &id, 3).await.clean, "done");
 
     // and forced, it goes whatever is in it
     let id = p.front.start_in("dirty", &p.key, "command", &rs, "", "touch mess.txt").await.unwrap();
     until(&p.front, &id, "ended").await;
     p.front.clean(&id, true).await.unwrap();
-    let a = until_clean(&p.front, &id).await;
+    let a = until_clean(&p.front, &id, 1).await;
     assert_eq!(a.clean, "done");
     assert!(!Path::new(&a.workspace).exists());
 }
@@ -281,12 +281,13 @@ async fn what_an_agent_is_for_is_kept_on_every_node_and_is_an_id() {
     assert!(short.unwrap_err().contains("64 hex"));
 }
 
-/// Wait until the agent's workspace has been cleaned, or kept
-async fn until_clean(app: &App, id: &str) -> Agent {
+/// Wait until the agent's workspace has been cleaned, or kept, the `nth` time that was asked. For a moment
+/// after asking again, the app still has the answer from before
+async fn until_clean(app: &App, id: &str, nth: u32) -> Agent {
     let mut last = None;
     for _ in 0..200 {
         if let Some(a) = app.agents().await.unwrap().into_iter().find(|a| a.id == id) {
-            if a.clean == "done" || a.clean.starts_with("kept") {
+            if a.cleans == nth && (a.clean == "done" || a.clean.starts_with("kept")) {
                 return a;
             }
             last = Some(a);
@@ -379,4 +380,42 @@ async fn an_ended_agents_build_output_goes_and_the_rest_of_its_workspace_stays()
         }
     }
     assert!(repo.join("target").exists());
+}
+
+/// A front end that has nothing yet has all there is once it's caught up, also when that's more than a
+/// node tells of at once
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_front_end_that_caught_up_has_the_whole_fleet() {
+    let keys = tempfile::tempdir().unwrap();
+    let p = pair(keys.path(), "whole").await;
+    let dir = tempfile::tempdir().unwrap();
+    // on a runner that's never up, so each is just an event
+    let away = tempfile::tempdir().unwrap();
+    std::fs::copy(keys.path().join("ntwk-me.key"), away.path().join("ntwk-me.key")).unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let gone = App::run(opts(elsewhere.path(), away.path(), Some(RunnerOptions { name: "gone".into(), socket: Some(p.socket.clone()), ..RunnerOptions::default() }))).await.unwrap();
+    gone.add_peer(p.front.listen()).await.unwrap();
+    let mut key = None;
+    for _ in 0..150 {
+        key = p.front.runners().await.unwrap().into_iter().find(|r| r.name == "gone").map(|r| r.key);
+        if key.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    drop(gone);
+    let key = key.expect("the other runner");
+    for n in 0..150 {
+        p.front.start(&format!("a{n}"), &key, "command", &dir.path().to_string_lossy(), "true").await.unwrap();
+    }
+    for _ in 0..3 {
+        let home = tempfile::tempdir().unwrap();
+        let new = App::run(opts(home.path(), keys.path(), None)).await.unwrap();
+        new.add_peer(p.front.listen()).await.unwrap();
+        let connected = tokio::time::Instant::now();
+        while new.caught_up().await.unwrap().is_none() {
+            assert!(connected.elapsed() < Duration::from_secs(10), "it never connected");
+        }
+        assert_eq!(new.agents().await.unwrap().len(), 150, "after {:?}", connected.elapsed());
+    }
 }

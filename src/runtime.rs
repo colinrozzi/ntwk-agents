@@ -13,7 +13,7 @@
 //! ```
 //!
 //! and nothing in it reaches further than the root's grant below: the files under `home`, your
-//! key `ntwk-me` (and on a runner its key `ntwk-runner`, and running tmux,
+//! key `ntwk-me`, its node's own `ntwk-node-*` (and on a runner its key `ntwk-runner`, and running tmux,
 //! test, git and rmdir, and ntwk-agents-podman if it may run agents in containers), listening on
 //! where it syncs (and connecting anywhere: peers), and spawning children of the packages built in
 //! here, and only those.
@@ -127,7 +127,8 @@ impl Runtime {
     /// what makes those);
     /// or to write as the coordinator, its key
     pub async fn spawn_root(&self, home: &Path, listen: Vec<String>, runner: bool, containers: bool, as_coordinator: bool) -> Result<ActorHandle, String> {
-        let mut keys = vec!["ntwk-me".to_string()];
+        // and the key its node makes for itself, which has a name only once it has: ntwk docs/NODE-KEYS.md
+        let mut keys = vec!["ntwk-me".to_string(), "ntwk-node-*".to_string()];
         if runner {
             keys.push("ntwk-runner".to_string());
         }

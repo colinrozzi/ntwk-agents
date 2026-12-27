@@ -1,5 +1,5 @@
-// The agent core: one actor, this entry composed with agent-rules (the agents), ntwk-sync (the
-// protocol) and ntwk-client (the node). The entry owns the actor's surface: the interface front
+// The agent core: one actor, this entry composed with agent-rules (the fleet), ntwk-sync (the
+// protocol), ntwk-causal (the order) and ntwk-client (the node). The entry owns the actor's surface: the interface front
 // ends and the runner call (ntwk:agents/core), the one its host calls (ntwk:agents/peers), and
 // Theater's callbacks for its sync connections and its node's watch.
 
@@ -11,6 +11,8 @@ record channel-accept {
 // agent-rules' (rules/rules.pact)
 record agent {
     id: string,
+    // the id it had before it was moved to this format, or ""
+    was: string,
     name: string,
     // who started it
     author: string,
@@ -26,11 +28,13 @@ record agent {
     session: string,
     // why it ended
     why: string,
-    // what it was doing when last heard from: working, idle (it finished its turn), waiting (on
-    // you), or "" (it doesn't say)
+    // what it was doing when last heard from: working, idle (its turn is over), waiting, done or
+    // blocked; silent (it said it was working, and isn't heard from any more); or "" (it doesn't say)
     activity: string,
-    // a few words with that: its last result, or what it's waiting for
+    // a few words with that: its last result, or what it's waiting for or blocked by
     note: string,
+    // silent: since when, in seconds of Unix time, else ""
+    since: string,
     // with a workspace: its repos (full paths, or from the runner's home, ~/; space between), and
     // where its worktrees start
     repos: string,
@@ -69,11 +73,26 @@ record stored-event {
     scopes: list<string>,
 }
 
-record noted {
-    // the new events, for ntwk-sync to push
-    events: list<stored-event>,
-    // the sync policy changed (a machine arrived): ntwk-sync should refresh
-    policy: bool,
+// what tells the core that it's in step with a peer (core/src/lib.rs, in-step)
+record heard {
+    // the fleet's events held here
+    events: u32,
+    // events of peers' that the node took and hasn't told of yet: what there is may be about to change
+    unseen: u32,
+    // how many events of peers' the node has taken
+    admitted: u32,
+    // how many times a peer has said it holds the fleet's genesis, by listing that alone
+    answers: u32,
+}
+
+// where this is with the nodes it's connected to
+record step {
+    // how many
+    peers: u32,
+    // it has all that each had when this was first asked
+    whole: bool,
+    // the fleet's events held here
+    events: u32,
 }
 
 // ntwk-sync's (../ntwk/sync/package/sync.pact)
@@ -120,6 +139,7 @@ imports {
     ntwk:agents/rules {
         setup: func(node: string, watcher: string) -> result<string, string>,
         me: func() -> string,
+        fleet: func() -> string,
         as-coordinator: func() -> result<string, string>,
         writer: func() -> string,
         agents: func() -> list<agent>,
@@ -130,12 +150,13 @@ imports {
         clean: func(agent: string, force: bool) -> result<string, string>,
         announce: func(name: string) -> result<string, string>,
         running: func(agent: string, session: string, workspace: string, branch: string, socket: string) -> result<string, string>,
-        activity: func(agent: string, activity: string, note: string) -> result<string, string>,
+        activity: func(agent: string, activity: string, note: string, since: string) -> result<string, string>,
         ended: func(agent: string, why: string) -> result<string, string>,
         crashed: func(agent: string, why: string) -> result<string, string>,
         resumed: func(agent: string) -> result<string, string>,
         cleaned: func(agent: string, why: string) -> result<string, string>,
-        noted: func(message: list<u8>) -> noted,
+        noted: func(message: list<u8>) -> list<stored-event>,
+        heard: func() -> heard,
     }
     ntwk:sync/protocol {
         open: func(conn: string, initiator: bool) -> out,
@@ -156,6 +177,8 @@ exports {
     ntwk:agents/core.writer: func() -> result<string, string>,
     ntwk:agents/core.agents: func() -> result<list<agent>, string>,
     ntwk:agents/core.runners: func() -> result<list<runner>, string>,
+    // whether this has all that the nodes it's connected to have
+    ntwk:agents/core.in-step: func() -> result<step, string>,
     ntwk:agents/core.start: func(name: string, runner: string, run: string, dir: string, prompt: string, repos: list<string>, base: string, for: string, within: string, reads: list<string>) -> result<string, string>,
     ntwk:agents/core.stop: func(agent: string) -> result<string, string>,
     // go on with a crashed agent
@@ -164,7 +187,7 @@ exports {
     // for a runner (whose app holds the key ntwk-runner)
     ntwk:agents/core.announce: func(name: string) -> result<string, string>,
     ntwk:agents/core.running: func(agent: string, session: string, workspace: string, branch: string, socket: string) -> result<string, string>,
-    ntwk:agents/core.activity: func(agent: string, activity: string, note: string) -> result<string, string>,
+    ntwk:agents/core.activity: func(agent: string, activity: string, note: string, since: string) -> result<string, string>,
     ntwk:agents/core.ended: func(agent: string, why: string) -> result<string, string>,
     ntwk:agents/core.crashed: func(agent: string, why: string) -> result<string, string>,
     ntwk:agents/core.resumed: func(agent: string) -> result<string, string>,

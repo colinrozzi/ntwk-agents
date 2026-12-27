@@ -6,6 +6,7 @@
 //!                                         workspaces go in <dir>, else beside their repos, in .agents
 //!   ntwk-agents                           start, list and stop agents, in this terminal
 //!   ntwk-agents <command> ...             do one thing, and exit once a runner has (oneshot.rs)
+//!   ntwk-agents migrate <old home>...     move agents from the format before this one (migrate.rs)
 //!
 //! Each keeps its node in `$NTWK_AGENTS_HOME`, or `~/.local/share/ntwk-agents/<runner|cli>`. A home
 //! is one process's at a time (it's locked), so each command, and a second terminal, takes a free
@@ -31,6 +32,8 @@ const USAGE: &str = "usage: ntwk-agents runner [--name <name>] [--workspaces <di
                                              --github-token: what agents in containers get, else in
                                              ~/.config/ntwk-agents/github-token
        ntwk-agents                         the terminal
+       ntwk-agents migrate [--dry-run] <old home>...
+                                           move agents of the old format to this one
        ntwk-agents <command> [options]     one command, waiting until a runner has done it:
          runners [--json]
          ls [--json]
@@ -88,6 +91,7 @@ async fn main() -> ExitCode {
             Ok(options) => runner(options).await,
             Err(e) => Err(e),
         },
+        ["migrate", rest @ ..] => migrate(rest).await,
         [command, rest @ ..] if oneshot::COMMANDS.contains(command) => return oneshot::main(command, rest).await,
         _ => {
             eprintln!("{USAGE}");
@@ -115,6 +119,20 @@ async fn runner(options: RunnerOptions) -> Result<(), String> {
     tokio::signal::ctrl_c().await.map_err(|e| e.to_string())?;
     println!();
     drop(app);
+    Ok(())
+}
+
+/// Move the agents of old homes to this machine's: the runner's, or the terminal's if this machine has never
+/// been a runner
+async fn migrate(args: &[&str]) -> Result<(), String> {
+    let (dry, from): (Vec<&str>, Vec<&str>) = args.iter().partition(|a| **a == "--dry-run");
+    if from.is_empty() || from.iter().any(|f| f.starts_with('-')) {
+        return Err(USAGE.to_string());
+    }
+    let from: Vec<PathBuf> = from.iter().map(PathBuf::from).collect();
+    let keys = Options::new("", String::new()).keys;
+    let to = home(if keys.join("ntwk-runner.key").exists() { "runner" } else { "cli" });
+    print!("{}", ntwk_agents::migrate::migrate(&from, &to, &keys, !dry.is_empty()).await?);
     Ok(())
 }
 
@@ -182,13 +200,25 @@ fn attach(a: &Agent) -> String {
     format!("tmux {socket}attach -t {}", a.session)
 }
 
+fn now() -> u64 {
+    std::time::SystemTime::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs())
+}
+
+/// Whether a name is this agent's: its name, its session, or the start of an id it has or had
+fn named(a: &Agent, name: &str) -> bool {
+    a.name == name || (!name.is_empty() && a.session == name) || (name.len() >= 6 && (a.id.starts_with(name) || a.was.starts_with(name)))
+}
+
 fn describe(a: &Agent) -> String {
     let mut d = match a.status.as_str() {
         "running" => {
             let doing = match a.activity.as_str() {
-                "" => "running",
-                "waiting" => "waiting for you",
-                doing => doing,
+                "" => "running".to_string(),
+                // on something else, if it says so
+                "waiting" if a.note.starts_with("on ") => "waiting".to_string(),
+                "waiting" => "waiting for you".to_string(),
+                "silent" => format!("silent for {}m", (now().saturating_sub(a.since.unwrap_or(now()))) / 60),
+                doing => doing.to_string(),
             };
             let note = if a.note.is_empty() { String::new() } else { format!("; {}", a.note) };
             let crashed = match a.crashes {
@@ -317,10 +347,11 @@ impl Cli {
         let Ok(agents) = self.app.agents().await else { return };
         let first = self.seen.is_empty();
         for a in agents {
-            let now = describe(&a);
+            // the minutes of a silence aren't news
+            let now = describe(&Agent { since: None, ..a.clone() });
             if self.seen.get(&a.id) != Some(&now) {
                 if !first || a.status != "ended" {
-                    println!("  * {}: {now}", a.name);
+                    println!("  * {}: {}", a.name, describe(&a));
                 }
                 self.seen.insert(a.id.clone(), now);
             }
@@ -330,7 +361,7 @@ impl Cli {
     /// The newest agent of a name, preferring one that hasn't ended
     async fn agent(&self, name: &str) -> Result<Agent, String> {
         let agents = self.app.agents().await?;
-        let named: Vec<&Agent> = agents.iter().filter(|a| a.name == name || (name.len() >= 6 && a.id.starts_with(name))).collect();
+        let named: Vec<&Agent> = agents.iter().filter(|a| named(a, name)).collect();
         named.iter().find(|a| a.status != "ended").or(named.last()).map(|a| (*a).clone()).ok_or_else(|| format!("no agent {name}: /ls lists them"))
     }
 

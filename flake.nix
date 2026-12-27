@@ -70,7 +70,7 @@
             cp ${wasms}/ntwk-node.wasm $out/
             cp ${ntwk}/node/manifest.toml $out/ntwk-node.toml
             ntwk-compose -o $out/agent-core.wasm ${wasm "core"}/agent_core.wasm \
-              ${wasm "rules"}/agent_rules.wasm ${wasms}/ntwk-sync.wasm ${wasms}/ntwk-client.wasm
+              ${wasm "rules"}/agent_rules.wasm ${wasms}/ntwk-sync.wasm ${wasms}/ntwk-causal.wasm ${wasms}/ntwk-client.wasm
           '';
 
           default =
@@ -80,7 +80,7 @@
               version = (lib.importTOML ./Cargo.toml).package.version;
               src = lib.fileset.toSource {
                 root = ./.;
-                fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ];
+                fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ./rules/src/agent.rs ];
               };
               cargoLock = vendored ./Cargo.lock;
               nativeBuildInputs = [ pkgs.pkg-config ];

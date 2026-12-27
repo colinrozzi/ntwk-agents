@@ -5,6 +5,58 @@ Judge a change by these. When a change makes a new decision of this kind, add it
 
 Each one says what was decided, why, what it means in practice, and where it was decided.
 
+## The fleet is one ntwk, and an agent is an event in it
+
+A person's runners and agents are one ntwk. Its genesis is the owner's, and the owner adds the runners and the
+coordinator, by key. An agent is an event in it, whose id is the agent's, and what happens to an agent names it in
+the body. It used to be a state machine for each agent and each runner.
+
+**Why:** a ntwk per app-thing (ntwk's docs/proposals/NTWKS.md). A runner follows the one ntwk and picks out the agents that name
+it, so there's no agent to discover.
+
+**So:** a new event follows the fleet's heads. `activity` is in the fleet too and may be noisy: if it is, it moves to a ntwk per
+runner. The rules are a filter over the fleet, and what they accept is a graph as well: a ntwk of its own later.
+
+*Decided 2026-12-26 (ticket t-636934bbf723, the design comment).*
+
+## The genesis and the adds are the same on every machine
+
+There is nothing in the fleet's genesis but that it is one, and an add follows only the genesis. So each is the same event
+wherever and however often the owner's app writes it.
+
+**Why:** each machine and each command has a node of its own that starts with nothing. This way none has to be told
+which fleet is the owner's, two can't make two, and a runner can be added at every start without knowing whether it was.
+
+**So:** members aren't named in the genesis but added after it. And the owner's app adds the runner or coordinator it runs
+as, without asking: it holds the owner's key. When a runner is someone else's, adding it will have to be a person's act.
+
+*Decided 2026-12-27 (ticket t-636934bbf723, in building it).*
+
+## An event counts by what its author had seen
+
+`agent` counts by the owner or a coordinator, on a runner that was added; `stop`, `resume` and `clean` only by whoever started
+the agent; `running`, `activity`, `crashed`, `resumed`, `ended` and `cleaned` only by the runner the agent names. Each is
+judged once, by the events it descends from.
+
+**Why:** parenthood is the only order there is (ntwk's PRINCIPLES.md), so every node comes to the same.
+
+**So:** ids only break ties between events that hadn't seen each other. Nothing may be made of when an event arrived.
+
+*Decided 2026-12-26 (ticket t-636934bbf723, the design comment; ntwk's PRINCIPLES.md).*
+
+## Silence is an event, and never idleness
+
+An agent says how it stands: working, idle, waiting, done, blocked. One that said it's working and isn't heard from past a
+deadline is `silent`, a state of its own, and its runner says so: `silent`, since when.
+
+**Why:** on 2026-12-26 four agents sat finished for hours and nobody noticed. And time isn't an input to a state machine, so
+the silence has to come in as an event, by someone who witnessed it: the runner.
+
+**So:** the rules never look at a clock. An agent's heartbeat is what it writes to its terminal, which the runner sees without an
+event for each beat.
+
+*Decided 2026-12-26 (ticket t-636934bbf723, the comment on idle detection).*
+
 ## An agent can't take the system down
 
 Agents are designed so that one can't kill the machine, or each other, like Theater's actors. Each has memory,
@@ -40,7 +92,7 @@ is for agents in containers.
 
 ## What an agent in a container can reach is given to it, by name
 
-It gets its own work and what every agent needs. Anything more is named: extra folders in its genesis, read-only,
+It gets its own work and what every agent needs. Anything more is named: extra folders in its start, read-only,
 and GitHub through a token made for agents, never a person's own login.
 
 **So:** there's nothing to give by accident. A new thing for agents to reach is a line in podman/ntwk-agents-podman or in a

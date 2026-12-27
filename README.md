@@ -1,7 +1,8 @@
 # ntwk-agents
 
-Start and manage coding agents over ntwk. An agent is a state machine of its own, like a chat in
-ntwk-chat; a **runner** (a Theater app on a machine you trust) runs the agents that name it.
+Start and manage coding agents over ntwk. Your runners and agents are
+one ntwk, your **fleet**: starting an agent is an event in it, and so is all that becomes of it. A **runner** (a
+Theater app on a machine you trust) runs the agents that name it.
 
 Status: a first version. Agents run in tmux, on runners of yours: as local processes, or each in a
 [container](#containers) with limits.
@@ -99,7 +100,7 @@ each other: this runs the `ntwk-tickets` on your PATH (or `$NTWK_TICKETS`), as y
    to be one to write there. This does it, rather than ask you to, as you're the one who may, and
    giving that runner the ticket is what you've just asked for; your runners' machines sync your
    projects already, so it shows them nothing new.
-3. It starts the agent, whose start says `for <ticket id>`. That's part of its genesis, so it can't
+3. It starts the agent, whose start says `for <ticket id>`. That's part of its start, so it can't
    change; `ls` shows it, and in `ls --json` it's `for`.
 4. Once it's running, it links `agent:<id>` on the ticket, makes it `in-progress` and assigns the
    runner's key. An agent that didn't start leaves the ticket as it was. If the ticket can't be
@@ -145,7 +146,7 @@ ntwk-agents work --container --read ~/work/theater --read ~/notes web ~/work/ntw
 ```
 
 `--container` (with `start`, `run` or `work`, and in the terminal before the name) runs an agent in a podman
-container of its own; without it, agents run as they always have. The start says so for good, in its genesis,
+container of its own; without it, agents run as they always have. The start says so for good,
 with the folders it may read. You attach to it, and it says what it's doing, as any other.
 [docs/podman.md](docs/podman.md) is the design; in short:
 
@@ -181,14 +182,18 @@ after that have it.
 `/ls`, and a line whenever it changes, say what a running agent is doing, if it says:
 
 - `working`
-- `idle`: it finished its turn, with the start of its last message
+- `idle`: it finished its turn, with the start of its last message, which doesn't say how it stands
 - `waiting for you`: on a permission, a question, a plan to approve, or trusting its folder
+- `done`, `blocked` or `waiting`, and by or on what: it finished its turn, and said so. Its last message
+  began with `Done:`, `Blocked:` or `Waiting on` (in bold or not). An agent given a ticket is asked to do that
+- `silent for 12m`: it said it was working, and has written nothing to its terminal for ten minutes. Its
+  runner says that, with since when. One that said it's idle, done, blocked or waiting is never silent
 
 Claude Code says so through hooks the runner starts it with (`--settings`, beside your own hooks).
 A command can too, by setting an option on its tmux session:
 
 ```sh
-tmux set-option -t "$TMUX_PANE" @ntwk-activity "waiting may I deploy?"   # or working, or idle
+tmux set-option -t "$TMUX_PANE" @ntwk-activity "waiting may I deploy?"   # or working, idle, done, blocked
 ```
 
 The runner looks each tick, so it can miss something shorter than that, and an agent started by a
@@ -251,7 +256,7 @@ compiled at before (536 seconds of CPU with nothing shared):
 - one cargo `build-dir` for all: 0.1. But cargo locks it for a whole build, so agents would wait for each
   other, and nothing removes what's old from it.
 
-Both find each other through `$NTWK_PEERS/agents` on one machine and sync every agent (they hold
+Both find each other through `$NTWK_PEERS/agents` on one machine and sync the fleet (they hold
 the same key). A runner's agents keep running when the runner stops; a runner started again picks
 them up.
 
@@ -265,7 +270,7 @@ nix develop                                 # the shell build.sh runs in: Rust, 
 ```
 
 ntwk's and Theater's crates are git dependencies, pinned by the Cargo.locks. The wasms the core is
-composed with (ntwk-sync and ntwk-client), and the node and syncer that ntwk-host and ntwk-syncer embed, are packages
+composed with (ntwk-sync, ntwk-causal and ntwk-client), and the node and syncer that ntwk-host and ntwk-syncer embed, are packages
 of ntwk's flake, pinned by flake.lock. So ntwk's revision is pinned twice, and has to be the same in
 both: `./build.sh` and `nix build` check that it is, and stop if not. To take the newest ntwk and
 Theater, in all of them together:
@@ -284,7 +289,8 @@ It's a folder with the root, `agents-app.wasm`; the packages that spawns by name
 `agent-core` and `agent-runner` (each a `.wasm`); and `ntwk-node.toml`, which its setup takes last
 (app/app.pact). `src/runtime.rs` is the grant it needs. A runner whose agents may have containers is set up with
 `ntwk:agents/app.setup-with-containers`, granted running `ntwk-agents-podman` too; one set up with
-`ntwk:agents/app.setup`, as before, needs no more than before, and refuses them. A host locks the app's home (`<home>/lock`),
+`ntwk:agents/app.setup`, as before, refuses them. Each has to be granted the keys `ntwk-node-*` beside yours and the runner's: its node makes one
+for itself (ntwk's docs/NODE-KEYS.md), and doesn't start without that. A host locks the app's home (`<home>/lock`),
 as this binary does, lists where the app syncs in `$NTWK_PEERS/agents`, and calls its
 `ntwk:agents/peers.add-peer` and `tick` (ntwk-syncer's `discover` does both).
 
@@ -319,19 +325,22 @@ NTWK_LOCAL_WASMS=$(realpath ../ntwk/build) ./build.sh       # and the same for n
 ```text
 agents-app                 app/             granted in src/runtime.rs
   ├── ntwk-node            ntwk's node/manifest.toml
-  ├── agent-core           core/manifest.toml: agent-rules + ntwk-sync + ntwk-client
+  ├── agent-core           core/manifest.toml: agent-rules + ntwk-sync + ntwk-causal + ntwk-client
   └── agent-runner         runner/manifest.toml (on a runner): tmux, test, git, rmdir, and
                                                ntwk-agents-podman if it may; nothing else
 ```
 
 ```
-rules/   agent-rules, a package: the events, who may write each, the sync policy
-core/    the agent core's entry: composed with agent-rules, ntwk-sync and ntwk-client
+rules/   agent-rules, a package: the events, which count, what an agent is by them (src/agent.rs), the
+         sync policy
+core/    the agent core's entry: composed with agent-rules, ntwk-sync, ntwk-causal and ntwk-client
 runner/  the runner: reconciles the agents that name it with its tmux sessions, each tick
 app/     the root actor: the tree above, and restarts; it dies if it gives up on a child
 src/     the host: runtime.rs (the runtime and the root), lib.rs (App), main.rs (runner, terminal),
-         oneshot.rs (one command at a time), ticket.rs (`work --ticket`)
+         oneshot.rs (one command at a time), ticket.rs (`work --ticket`), migrate.rs (`migrate`)
 tests/   agents.rs: a front end and a runner, with real tmux on a socket of the test's own;
+         rules.rs: what counts, whoever wrote it, in any order; migrate.rs: moving from the old format;
+         activity.rs: what agents say they're doing;
          commands.rs: the one-shot commands, as processes, against such a runner;
          containers.rs: agents in containers, with a stand-in for podman;
          restarts.rs: the root's restarts, and giving up
@@ -339,30 +348,69 @@ podman/  ntwk-agents-podman, which makes, runs in and removes an agent's contain
 spike/   the first spike: Claude Code driven through Theater's process handler
 ```
 
-## The agent state machine (first version)
+## The fleet
 
-The machine is about an agent's lifecycle, not its conversation: you talk to an agent in its own
-interface (for now, Claude Code's UI in a tmux session).
+The fleet is one ntwk. These rules are a state machine over it: they take the events anyone may have written
+there, and accept the ones that count ([rules/rules.pact](rules/rules.pact) has them in full). They're about an
+agent's lifecycle, not its conversation: you talk to an agent in its own interface (for now, Claude Code's
+UI in a tmux session).
 
-| event | written by | says |
+| event | counts if written by | says |
 |---|---|---|
-| `agent` (the genesis) | you, or your coordinator | name, runner (a key), what it runs (`claude-code` or `command`), directory or repos and base, prompt; what it's `for`, if anything (a ticket's id); if it's `in container`, and what it `reads` there |
-| `running` | the runner | its tmux session: how to attach; with repos, its workspace and branch; the tmux socket |
-| `activity` | the runner, when it changes | what it's doing: `working`, `idle` or `waiting`, and a short note (its result, or what it's waiting for) |
+| `fleet` (the genesis) | you: it makes you the owner | nothing else: every node of yours makes the same one |
+| `add` | the owner | a runner's key and name, or the coordinator's key |
+| `agent` | the owner, or a coordinator that was added | start one; its id is this event's: name, runner (a key that was added), what it runs (`claude-code` or `command`), directory or repos and base, prompt; what it's `for`, if anything (a ticket's id); if it's `in container`, and what it `reads` there |
+
+And these about an agent, each naming it (`agent <id>`):
+
+| event | counts if written by | says |
+|---|---|---|
+| `running` | its runner | its tmux session: how to attach; with repos, its workspace and branch; the tmux socket |
+| `activity` | its runner, when it changes | what it's doing: `working`, `idle`, `waiting`, `done`, `blocked` or `silent`, and a short note, or since when |
 | `stop` | whoever started it | stop it |
-| `crashed` | the runner | it was killed, and could be resumed (in a container): why |
+| `crashed` | its runner | it was killed, and could be resumed (in a container): why |
 | `resume` | whoever started it, once it's crashed | go on with it |
-| `resumed` | the runner, by itself after the first crash, else after a `resume` | it's running again |
-| `ended` | the runner | why: `exited <status>`, `stopped`, `no such directory: ...`, `couldn't make its workspace: ...` |
+| `resumed` | its runner, by itself after the first crash, else after a `resume` | it's running again |
+| `ended` | its runner | why: `exited <status>`, `stopped`, `no such directory: ...`, `couldn't make its workspace: ...` |
 | `clean` | whoever started it, once it's ended | remove its workspace (`force yes` or `no`) |
-| `cleaned` | the runner, once for each `clean` | `done`, or `kept: <why>` |
+| `cleaned` | its runner, once for each `clean` | `done`, or `kept: <why>` |
 
-A runner announces itself once, as a machine of its own (`kind runner`, by its key
-`ntwk-runner`), so front ends know which runners there are.
+- An event counts by what its author had seen, the events it follows: who had been added, and that the agent
+  was there. So every node judges it alike, once, whenever it comes.
+- The start names its runner: only that runner runs it, so there's nothing to agree on.
+- A runner is added as it starts, and the coordinator as it starts its first agent. They sign with keys of
+  their own (`ntwk-runner`, `ntwk-coordinator`), and the owner adds them: the app does it, with your key, which
+  it holds. Adding again is the same event.
+- For now, one person: the fleet syncs only with nodes holding my key (`ntwk-me`), and nothing else does.
+- What's accepted isn't written as a ntwk of its own yet: each node works it out.
 
-- The start names its runner: only that runner runs it, so there's nothing to agree on. A
-  `running` or `ended` counts only if that runner signed it.
-- For now, one person: every machine syncs only with nodes holding my key (`ntwk-me`).
+## Moving from the old format
+
+Before the fleet was a ntwk, each runner and each agent was a state machine of its own, in events a node now
+refuses. `migrate` reads old homes and writes the same as new events, each signed again by the key that signed
+it, into the runner's home (the terminal's, on a machine without a runner's key):
+
+```sh
+# with the runner and the terminals stopped, on every machine: old and new nodes don't sync. The agents
+# go on in their tmux sessions meanwhile. Leave containers/ and podman where they are
+cd ~/.local/share/ntwk-agents
+mkdir ../ntwk-agents.old && mv runner cli spare ../ntwk-agents.old/    # those of them there are
+ntwk-agents migrate --dry-run ../ntwk-agents.old                       # all but the writing
+ntwk-agents migrate ../ntwk-agents.old
+```
+
+- The old homes are only read. Before anything is written, the new rules read all of it in a folder of their
+  own, and it stops unless every runner and agent is as it was. One thing may differ, and is listed: which of
+  two things an agent said at once was the last, as only their ids said so.
+- Ids are new. An agent keeps its old one as another name: `stop <old id>` finds it, and `--json` has it as
+  `was`. Its session, workspace, branch and conversation are named by the old one and stay, so a runner that
+  starts again finds the agents it had running.
+- What didn't count is left, and listed; so are events whose past isn't there.
+- **An event whose key is on another machine** can't be signed here. A new event's id follows from the old one
+  and what that followed, so every machine works out the same ids. This one writes what it can sign, and says how
+  many it couldn't and whose; the other's come by syncing, once it has migrated too. Until then its agents show as
+  `starting` here.
+- **A host that runs [the app](#the-app-without-this-binary)** has to grant it the keys `ntwk-node-*` as well.
 
 ## Built to move
 
@@ -373,7 +421,7 @@ runs, so how agents run can change under them:
   sandbox, or a container ([docs/podman.md](docs/podman.md)) if its start asks for one; a microVM
   later, and in time a wasm actor in Theater.
 - **How you talk to it** is separate: the attach method in `running` (tmux now). Input and
-  output may come back later, perhaps as a chat machine per agent, without changing the
+  output may come back later, perhaps as a chat per agent, without changing the
   events above.
 
 ## The spike (spike/)

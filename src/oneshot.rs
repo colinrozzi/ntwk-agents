@@ -12,7 +12,7 @@ use std::time::Duration;
 use ntwk_agents::{Agent, App, Options, Start, UNLISTED};
 
 use crate::ticket::Tickets;
-use crate::{attach, describe, home, pick_runner, repos_and_base, spares, there, where_, USAGE};
+use crate::{attach, describe, home, named, pick_runner, repos_and_base, spares, there, where_, USAGE};
 
 pub const COMMANDS: [&str; 8] = ["runners", "ls", "start", "run", "work", "resume", "stop", "clean"];
 
@@ -136,8 +136,10 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<()
     let app = App::run_spare(opts, false, &spares(), false).await?;
     if matches!(command, "runners" | "ls") {
         now("catching up with the others".to_string());
-        if app.caught_up().await?.is_none() {
-            eprintln!("ntwk-agents: no runner or terminal is up here: this is what was known last");
+        match app.caught_up().await? {
+            Some(true) => {}
+            Some(false) => eprintln!("ntwk-agents: the others here didn't answer in time: there may be more than this"),
+            None => eprintln!("ntwk-agents: no runner or terminal is up here: this is what was known last"),
         }
         return if command == "ls" { ls(&app, args.json).await } else { runners(&app, args.json).await };
     }
@@ -315,13 +317,13 @@ enum Found {
 /// The agent a command means: by name, session, or the start of its id. Names may repeat, so if
 /// more than one fits, this doesn't guess which to stop or clean
 fn find(agents: &[Agent], name: &str, fits: impl Fn(&Agent) -> bool) -> Result<Found, String> {
-    let named: Vec<&Agent> = agents.iter().filter(|a| a.name == name || (!name.is_empty() && a.session == name) || (name.len() >= 6 && a.id.starts_with(name))).collect();
-    let fit: Vec<&Agent> = named.iter().copied().filter(|a| fits(a)).collect();
-    match (fit.as_slice(), named.as_slice()) {
+    let these: Vec<&Agent> = agents.iter().filter(|a| named(a, name)).collect();
+    let fit: Vec<&Agent> = these.iter().copied().filter(|a| fits(a)).collect();
+    match (fit.as_slice(), these.as_slice()) {
         ([a], _) => Ok(Found::Fit((*a).clone())),
         ([], []) => Err(format!("no agent {name}")),
         // the likeliest to be meant: one that isn't over
-        ([], _) => Ok(Found::Unfit((*named.iter().find(|a| a.status != "ended").unwrap_or(&named[0])).clone())),
+        ([], _) => Ok(Found::Unfit((*these.iter().find(|a| a.status != "ended").unwrap_or(&these[0])).clone())),
         _ => {
             let ids: Vec<&str> = fit.iter().map(|a| &a.id[..12]).collect();
             Err(format!("more than one agent {name}: name it by its id, one of {}", ids.join(", ")))
