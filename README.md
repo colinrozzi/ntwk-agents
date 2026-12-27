@@ -276,6 +276,7 @@ tests/   agents.rs: a front end and a runner, with real tmux on a socket of the 
          commands.rs: the one-shot commands, as processes, against such a runner;
          restarts.rs: the root's restarts, and giving up
 spike/   the first spike: Claude Code driven through Theater's process handler
+         podman/: an agent in a container (docs/podman.md)
 ```
 
 ## The agent state machine (first version)
@@ -306,7 +307,8 @@ The events say *what* (an agent, its environment, how much isolation it needs), 
 runs, so how agents run can change under them:
 
 - **How it runs** is a driver in the runner: `host` now (a local process in tmux, no sandbox),
-  a container (podman, OCI images) next, a microVM later, and in time a wasm actor in Theater.
+  a container (podman) next, designed and prototyped in [docs/podman.md](docs/podman.md), a microVM
+  later, and in time a wasm actor in Theater.
 - **How you talk to it** is separate: the attach method in `running` (tmux now). Input and
   output may come back later, perhaps as a chat machine per agent, without changing the
   events above.
