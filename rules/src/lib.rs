@@ -515,6 +515,12 @@ fn runners() -> Value {
     list("runner", items)
 }
 
+/// Whether a path means the same whatever machine it's written on: a full one, or one from the
+/// runner's home
+fn is_full(path: &str) -> bool {
+    path.starts_with('/') || path == "~" || path.starts_with("~/")
+}
+
 #[export(name = "ntwk:agents/rules.start")]
 fn start(name: String, runner: String, run: String, dir: String, prompt: String, repos: Vec<String>, base: String, what_for: String) -> Value {
     string((|| {
@@ -538,14 +544,14 @@ fn start(name: String, runner: String, run: String, dir: String, prompt: String,
         let mut workspace = String::new();
         let dir = if repos.is_empty() {
             let dir = one_line("a directory", &dir)?;
-            if !dir.starts_with('/') {
-                return Err("the directory is a full path".to_string());
+            if !is_full(&dir) {
+                return Err("the directory is a full path, or one from the runner's home (~/)".to_string());
             }
             dir
         } else {
             for r in &repos {
-                if !r.starts_with('/') || r.contains(char::is_whitespace) || r.len() > 1024 {
-                    return Err(format!("a repo is a full path, without spaces: {}", r));
+                if !is_full(r) || r.contains(char::is_whitespace) || r.len() > 1024 {
+                    return Err(format!("a repo is a full path, or one from the runner's home (~/), without spaces: {}", r));
                 }
             }
             let base = if base.trim().is_empty() { "HEAD".to_string() } else { one_line("a base", &base)? };

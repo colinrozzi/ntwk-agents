@@ -464,6 +464,36 @@ async fn a_ticket_that_cannot_be_handed_over_starts_no_agent() {
     assert!(w.asked().iter().all(|a| !a.starts_with("link") && !a.starts_with("status") && !a.starts_with("assign")));
 }
 
+// ── paths ───────────────────────────────────────────────────────────────────
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn paths_are_the_runners_and_relative_ones_are_refused() {
+    let w = World::new("paths");
+    let _r = w.runner().await;
+    let one = repo(&w.at("src/one"));
+    repo(&w.at("src/two"));
+
+    // as if on another machine: in a folder that has these names too, and with another home
+    let elsewhere = |args: &[&str]| finish(w.command(args).current_dir(w.at("src")).env("HOME", "/Users/me").spawn().unwrap());
+    for args in [["work", "x", "one,two"], ["work", "x", &format!("{one},two@main")], ["start", "x", "."], ["start", "x", "../src"]] {
+        let o = elsewhere(&args).await;
+        assert_eq!(o.status.code(), Some(2), "{args:?}: {o:?}");
+        assert!(err(&o).contains("is a relative path") && err(&o).contains("runner"), "{args:?}: {o:?}");
+    }
+    assert!(w.json("ls").await.is_empty(), "nothing was asked for");
+
+    // ~ is the home of the runner, which runs in this process
+    let home = std::env::var("HOME").unwrap();
+    let o = elsewhere(&["run", "--timeout", "300", "home", "~", "sleep", "300"]).await;
+    assert!(o.status.success(), "{o:?}");
+    let pane = format!("={}:", session(&out(&o)));
+    let at = Command::new("tmux").args(["-L", &w.socket, "display-message", "-p", "-t", &pane, "#{pane_start_path}"]).output().unwrap();
+    assert_eq!(out(&at), home);
+    let o = elsewhere(&["work", "--timeout", "300", "none", "~/no/such/repo"]).await;
+    assert_eq!(o.status.code(), Some(1), "{o:?}");
+    assert!(err(&o).contains(&format!("{home}/no/such/repo")), "{o:?}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_coordinator_signs_what_it_starts_and_hands_over() {
     let w = World::new("coordinator");

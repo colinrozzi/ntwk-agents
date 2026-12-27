@@ -107,6 +107,11 @@ fn run(program: &str, args: Vec<String>) -> Result<(i32, String), String> {
 
 /// Run a program to its end: its exit code, stdout and stderr
 fn run_all(program: &str, args: Vec<String>) -> Result<(i32, String, String), String> {
+    run_within(10_000, program, args)
+}
+
+/// The same, with its own limit, in milliseconds
+fn run_within(limit: u64, program: &str, args: Vec<String>) -> Result<(i32, String, String), String> {
     let spec = Value::Record {
         type_name: "spawn-spec".to_string(),
         fields: vec![
@@ -121,7 +126,7 @@ fn run_all(program: &str, args: Vec<String>) -> Result<(i32, String, String), St
             ("stderr".to_string(), s("")),
         ],
     };
-    let timeout = Value::Option { inner_type: ValueType::U64, value: Some(Box::new(Value::U64(10_000))) };
+    let timeout = Value::Option { inner_type: ValueType::U64, value: Some(Box::new(Value::U64(limit))) };
     let out = match p_run(spec, Vec::new(), timeout) {
         Value::Result { value: Ok(v), .. } => *v,
         Value::Result { value: Err(e), .. } => return Err(format!("{}: {:?}", program, e)),
@@ -147,6 +152,18 @@ fn git(dir: &str, args: &[&str]) -> Result<(i32, String, String), String> {
     let mut all = strs(&["-C", dir]);
     all.extend(strs(args));
     run_all("git", all).map(|(c, o, e)| (c, o, e.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string()))
+}
+
+/// A path as it is on this machine: `~` is the home here, not where the agent was asked for. An
+/// actor has no $HOME to read, but git, which has this machine's, expands a path in its config
+fn here(path: &str) -> String {
+    if !path.starts_with('~') {
+        return path.to_string();
+    }
+    match git("/", &["-c", &format!("ntwk.path={}", path), "config", "--type=path", "--get", "ntwk.path"]) {
+        Ok((0, out, _)) => out.trim_end_matches('\n').to_string(),
+        _ => path.to_string(),
+    }
 }
 
 fn is_dir(dir: &str) -> bool {
@@ -316,7 +333,7 @@ fn parent(path: &str) -> &str {
 
 /// An agent's workspace, if it has repos
 fn workspace(a: &Value, session: &str) -> Option<Workspace> {
-    let repos: Vec<String> = text(field(a, "repos")).split_whitespace().map(|r| r.to_string()).collect();
+    let repos: Vec<String> = text(field(a, "repos")).split_whitespace().map(here).collect();
     if repos.is_empty() {
         return None;
     }
@@ -397,6 +414,39 @@ fn remove(w: &Workspace, force: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// The longest it takes over an agent's build output, in milliseconds
+const SWEEP: u64 = 30_000;
+
+/// Remove the build output from an ended agent's workspace: what git ignores in folders named
+/// `target`, cargo's. It's gigabytes for each agent, and made again by a build; the rest of the
+/// workspace stays until it's cleaned
+fn sweep(w: &Workspace) {
+    for (_, tree) in &w.trees {
+        if !is_dir(tree) {
+            continue;
+        }
+        // -ff: a build may have cloned repos in there
+        let args = strs(&["-C", tree, "clean", "-ffdqX", "--", ":(glob)**/target"]);
+        match run_within(SWEEP, "git", args) {
+            Ok((0, ..)) => {}
+            Ok((_, _, e)) => log(format!("agent-runner: build output left in {}: {}", tree, e.trim())),
+            Err(e) => log(format!("agent-runner: build output left in {}: {}", tree, e)),
+        }
+    }
+}
+
+/// An agent's end: its build output goes, and then it's told, so one whose runner stops in between
+/// is still running to the next, which does both
+fn end(a: &Value, id: &str, session: &str, why: &str) {
+    if STATE.with(|st| st.done.contains(&(id.to_string(), "ended".to_string()))) {
+        return;
+    }
+    if let Some(w) = workspace(a, session) {
+        sweep(&w);
+    }
+    tell(id, "ended", why);
+}
+
 fn clean(a: &Value, id: &str, session: &str) {
     // once for each time it's asked: two asks may arrive together, and each is owed an answer
     let once = format!("cleaned {:?} of {:?}", field(a, "cleaned"), field(a, "cleans"));
@@ -423,7 +473,7 @@ fn start(a: &Value, id: &str, session: &str) {
             }
             w.trees[0].1.clone()
         }
-        None => text(field(a, "dir")),
+        None => here(&text(field(a, "dir"))),
     };
     if !is_dir(&dir) {
         // tmux would start it in the home directory instead: don't
@@ -473,17 +523,17 @@ fn reconcile() -> Result<(), String> {
                 // the last it said first (its result, perhaps), and its end once that's shown
                 Pane::Dead(_, ref doing) if !tell_activity(a, &id, doing.clone()) => {}
                 Pane::Dead(status, _) => {
-                    tell(&id, "ended", &format!("exited {}", status));
+                    end(a, &id, &session, &format!("exited {}", status));
                     let _ = tmux(&["kill-session", "-t", &format!("={}", session)]);
                 }
-                Pane::Gone => tell(&id, "ended", "its session is gone"),
+                Pane::Gone => end(a, &id, &session, "its session is gone"),
             },
             "stopping" => {
                 let had = !text(field(a, "session")).is_empty();
                 if !matches!(pane(&session), Pane::Gone) {
                     let _ = tmux(&["kill-session", "-t", &format!("={}", session)]);
                 }
-                tell(&id, "ended", if had { "stopped" } else { "stopped before it started" });
+                end(a, &id, &session, if had { "stopped" } else { "stopped before it started" });
             }
             "ended" if text(field(a, "clean")).starts_with("asked") => clean(a, &id, &session),
             // ended: the core shows it, so forget what was published

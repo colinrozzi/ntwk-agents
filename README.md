@@ -56,6 +56,7 @@ ntwk-agents clean flake [force]
   see Who signs.
 - An agent goes by its name, its session (`fixer-1a2b3c`), or the start of its id. If more than one
   that could be stopped (or cleaned) has the name, nothing is done.
+- `<dir>` and `<repo>` are paths on the runner's machine (see [Paths](#paths)).
 - With no runner or terminal up on this machine, nothing is asked for, so nothing is left to happen
   later. If one is up but the runner doesn't act in time, a start still stands: the message says how
   to call it off.
@@ -64,6 +65,19 @@ A node store is one process's at a time, so each home is locked while it's in us
 on one is refused). Each command, and a second terminal, takes the first free home in
 `~/.local/share/ntwk-agents/spare/`, and leaves it for the next, which then only has to catch up.
 Commands aren't listed in `$NTWK_PEERS/agents`: they connect to the others.
+
+### Paths
+
+A directory or repo you name is on the runner's machine, which may not be the one you're on. So it's a
+full path, or one from the runner's home, `~/`; a relative one is refused, as it would be from a folder
+here. A shell puts your own home in place of a `~/` that starts a word, so for a runner on another
+machine, quote it:
+
+```sh
+ntwk-agents work --runner nixos flake '~/src/theater,~/src/wisp@main' fix the flake
+```
+
+A runner from before this doesn't know `~/`, and says there's no such directory.
 
 ### From a ticket
 
@@ -142,15 +156,42 @@ workspace (its work is on that branch); `/clean` removes the worktrees, the bran
 and the runner keeps it instead, saying why, if that would lose work: uncommitted changes, or
 commits that no other branch and no remote has. `/clean ... force` removes it anyway.
 
-Each worktree builds into its own `target/`, so an agent's first build is a full one. Claude Code
-asks whether you trust a workspace's repository the first time, and then remembers it for the
-repository: every later worktree of it starts without asking (it's `hasTrustDialogAccepted` on the
+When an agent ends, by itself or stopped, the runner removes the build output from its workspace: what
+git ignores in folders named `target` (see [Disk and builds](#disk-and-builds)). Nothing else goes
+until `/clean`.
+
+Claude Code asks whether you trust a workspace's repository the first time, and then remembers it for
+the repository: every later worktree of it starts without asking (it's `hasTrustDialogAccepted` on the
 main checkout's path in `~/.claude.json`). Until it's answered, `/ls` shows the agent waiting for you. A repo the agent
 only builds against needs its files beside the worktree: a worktree of it, or a link to your
 checkout (remove links before `/clean`, which only removes the workspace folder once it's empty).
 Workspaces
 separate files only: agents still share your home, `~/.claude`, the network and your git
 credentials.
+
+### Disk and builds
+
+Each worktree builds into its own `target/`, gigabytes of it, and an agent's first build is a full one.
+
+- **Disk:** the runner removes an agent's `target/` when it ends, so what's on disk is the running
+  agents' builds, not every agent's there has been. An idle agent is still running: stop the ones
+  you're done with. Nothing limits how big a running agent's build gets.
+- **Memory and load:** cargo starts a job for each core, in each build. On a machine that runs several
+  agents, set fewer, for every build of yours there, in `~/.cargo/config.toml`:
+
+  ```toml
+  [build]
+  jobs = 4
+  ```
+
+Builds aren't shared between agents yet. What was tried, compiling wasmtime at a path it wasn't
+compiled at before (536 seconds of CPU with nothing shared):
+
+- [sccache](https://github.com/mozilla/sccache): 456. A crate that includes what its build script made
+  is cached by that path, which is in `target/`. serde is one, so all that depends on it is compiled
+  again.
+- one cargo `build-dir` for all: 0.1. But cargo locks it for a whole build, so agents would wait for each
+  other, and nothing removes what's old from it.
 
 Both find each other through `$NTWK_PEERS/agents` on one machine and sync every agent (they hold
 the same key). A runner's agents keep running when the runner stops; a runner started again picks

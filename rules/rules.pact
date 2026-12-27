@@ -12,7 +12,7 @@
 //                                               the genesis, by you: start an agent. <kind> is
 //                                               claude-code (the prompt is its first message)
 //                                               or command (the prompt is the command line).
-//                                               With repos (full paths), it works in a
+//                                               With repos (full paths, or ~/ ones), it works in a
 //                                               workspace of its own: a worktree of each, from
 //                                               <ref>, on a branch of its own; else in <dir>.
 //                                               <id>: what it's for, a ticket of ntwk-tickets
@@ -61,7 +61,8 @@ record agent {
     activity: string,
     // a few words with that: its last result, or what it's waiting for
     note: string,
-    // with a workspace: its repos (full paths, space between), and where its worktrees start
+    // with a workspace: its repos (full paths, or from the runner's home, ~/; space between), and
+    // where its worktrees start
     repos: string,
     base: string,
     // once running: the workspace, and its branch
