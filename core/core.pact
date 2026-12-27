@@ -20,7 +20,7 @@ record agent {
     run: string,
     dir: string,
     prompt: string,
-    // starting, running, stopping or ended
+    // starting, running, crashed, stopping or ended
     status: string,
     // the tmux session, once running
     session: string,
@@ -46,6 +46,17 @@ record agent {
     cleans: u32,
     // and how many of those its runner has answered
     cleaned: u32,
+    // where it runs: container (one of its own, with limits), or "" (its runner's own way: tmux)
+    within: string,
+    // in a container: folders it may read besides its own (space between)
+    reads: string,
+    // the tmux socket its session is on, a full path; "" for tmux's own, or the runner didn't say
+    socket: string,
+    // how many times it has crashed, and why the last time
+    crashes: u32,
+    crash: string,
+    // crashed, and whoever started it has asked for it to be resumed
+    resume: bool,
 }
 
 record runner {
@@ -113,13 +124,16 @@ imports {
         writer: func() -> string,
         agents: func() -> list<agent>,
         runners: func() -> list<runner>,
-        start: func(name: string, runner: string, run: string, dir: string, prompt: string, repos: list<string>, base: string, for: string) -> result<string, string>,
+        start: func(name: string, runner: string, run: string, dir: string, prompt: string, repos: list<string>, base: string, for: string, within: string, reads: list<string>) -> result<string, string>,
         stop: func(agent: string) -> result<string, string>,
+        resume: func(agent: string) -> result<string, string>,
         clean: func(agent: string, force: bool) -> result<string, string>,
         announce: func(name: string) -> result<string, string>,
-        running: func(agent: string, session: string, workspace: string, branch: string) -> result<string, string>,
+        running: func(agent: string, session: string, workspace: string, branch: string, socket: string) -> result<string, string>,
         activity: func(agent: string, activity: string, note: string) -> result<string, string>,
         ended: func(agent: string, why: string) -> result<string, string>,
+        crashed: func(agent: string, why: string) -> result<string, string>,
+        resumed: func(agent: string) -> result<string, string>,
         cleaned: func(agent: string, why: string) -> result<string, string>,
         noted: func(message: list<u8>) -> noted,
     }
@@ -142,14 +156,18 @@ exports {
     ntwk:agents/core.writer: func() -> result<string, string>,
     ntwk:agents/core.agents: func() -> result<list<agent>, string>,
     ntwk:agents/core.runners: func() -> result<list<runner>, string>,
-    ntwk:agents/core.start: func(name: string, runner: string, run: string, dir: string, prompt: string, repos: list<string>, base: string, for: string) -> result<string, string>,
+    ntwk:agents/core.start: func(name: string, runner: string, run: string, dir: string, prompt: string, repos: list<string>, base: string, for: string, within: string, reads: list<string>) -> result<string, string>,
     ntwk:agents/core.stop: func(agent: string) -> result<string, string>,
+    // go on with a crashed agent
+    ntwk:agents/core.resume: func(agent: string) -> result<string, string>,
     ntwk:agents/core.clean: func(agent: string, force: bool) -> result<string, string>,
     // for a runner (whose app holds the key ntwk-runner)
     ntwk:agents/core.announce: func(name: string) -> result<string, string>,
-    ntwk:agents/core.running: func(agent: string, session: string, workspace: string, branch: string) -> result<string, string>,
+    ntwk:agents/core.running: func(agent: string, session: string, workspace: string, branch: string, socket: string) -> result<string, string>,
     ntwk:agents/core.activity: func(agent: string, activity: string, note: string) -> result<string, string>,
     ntwk:agents/core.ended: func(agent: string, why: string) -> result<string, string>,
+    ntwk:agents/core.crashed: func(agent: string, why: string) -> result<string, string>,
+    ntwk:agents/core.resumed: func(agent: string) -> result<string, string>,
     ntwk:agents/core.cleaned: func(agent: string, why: string) -> result<string, string>,
 
     // for its host: once, the node and where to listen for peers (answers my key); then peers

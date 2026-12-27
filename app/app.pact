@@ -57,10 +57,14 @@ exports {
     theater:simple/actor.init: func(config: value) -> result<_, string>,
 
     // once, from its host: the app's home (its node's store goes in <home>/node), where the core
-    // syncs, and, to be a runner, its name, tmux socket and workspaces ("" for no runner; "" for
-    // tmux's own socket; "" for beside an agent's repos); and the manifest its node runs with
+    // syncs, and, to be a runner, its name, tmux socket and workspaces ("" for no runner; a full
+    // path, a name for tmux's -L, or "" for $XDG_RUNTIME_DIR/tmux-<uid>/default; "" for beside an agent's repos); and the manifest its node runs with
     // (ntwk-host's NODE_MANIFEST). Answers the core's id
     ntwk:agents/app.setup: func(home: string, sync: string, runner: string, socket: string, workspaces: string, node-manifest: string) -> result<string, string>,
+    // the same for a runner that may also run agents in containers, so its host has to have granted
+    // running ntwk-agents-podman too: github-token is the file with the token its containers get
+    // ("" for ~/.config/ntwk-agents/github-token; with no such file they get none)
+    ntwk:agents/app.setup-with-containers: func(home: string, sync: string, runner: string, socket: string, workspaces: string, github-token: string, node-manifest: string) -> result<string, string>,
     // for an app that writes as the coordinator, and is no runner: its core signs what you'd write with
     // the key ntwk-coordinator, which its host has to have granted
     ntwk:agents/app.setup-as-coordinator: func(home: string, sync: string, node-manifest: string) -> result<string, string>,

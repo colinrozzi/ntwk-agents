@@ -1,9 +1,8 @@
 # Agents in podman containers
 
-A design for running agents in containers, as a second runtime beside tmux on the host. Ticket
-t-95dba1936e92. Nothing in the runner has changed yet: this note, and a prototype
-([spike/podman](../spike/podman)) that shows it works on this box. [Questions for
-Colin](#questions-for-colin) are at the end.
+How agents run in containers, as a second runtime beside tmux on the host, and why so. Ticket
+t-95dba1936e92. It was written as a design, with a prototype; [podman/](../podman) and the runner are now
+that, but for what [As built](#as-built) says. How to use it: the [README](../README.md#containers).
 
 **Why:** on 2026-12-26 twelve agents' Rust builds ran the box out of memory, and the kernel killed
 every agent and keeper. An agent's runaway should fail inside that agent, as an actor's does in Theater.
@@ -11,6 +10,34 @@ every agent and keeper. An agent's runaway should fail inside that agent, as an 
 **Decided by Colin (2026-12-26):** each agent has memory, CPU and pids limits; agents share
 `~/.claude`; the whole internet for now; the runner owns a container's whole life; tmux stays the
 default until this is proven.
+
+## As built
+
+An agent's start asks for it (`--container`: `in container` in its genesis). Its tmux pane runs
+`ntwk-agents-podman run ... -- claude ...`, on the host: that makes the container, runs Claude Code in it with
+`podman exec`, and removes it after. So the runner runs one program more, and never podman itself. The program
+says in options of the session when the agent is up, what it's doing (from the file the hooks write), and how it ended.
+
+Where this differs from the design below:
+
+| the design | as built |
+|---|---|
+| the runner has `podman` and `cat` in its grant | it has `ntwk-agents-podman`, one program that does only this. An actor can't write files or read the environment, and it can |
+| after three crashes in ten minutes, `ended` | resumed by itself once; after that it's `crashed`, and waits for you to `resume` or `stop` it. Each is an event |
+| a crash the runner recovers from publishes an activity | `crashed` and `resumed` are events, so it's on record |
+| all of `~/.local/share/ntwk`, read-only | the peers folder, and only the keys `ntwk-me` and `ntwk-runner` |
+| | a start may name folders to read (`--read`), read-only, on record in its genesis |
+| | without a token file, no GitHub credentials. With one, the token is in the environment of the agent's command only: not in a file, nor in `podman inspect` |
+
+Not built: a check that the disk isn't nearly full, and a limit on the shared cargo and nix caches in
+`~/.cache/ntwk-agents` (sccache's has one: 20 GB). Nix's daemon still needs its own limit, in `/etc/nixos`.
+
+Checked on this box, 2026-12-27, with Claude Code in a container, on a worktree of this repo: the limits (4 CPUs,
+8 GB, 2048), the extra folder readable and not writable, no `~/.ssh` and no GitHub login, `auto` mode, `git ls-remote`,
+`ntwk-tickets show`, `nix develop`. A memory runaway beside it was killed and it went on. Its container was killed twice:
+it was resumed by itself, with its conversation, and then waited, and went on when asked. Claude Code killed after memory
+had run out was reported as `out of memory`. A made-up token reached `gh` and git, and wasn't in `podman inspect`. After
+`stop` and `clean` there was no container, folder, branch or worktree left.
 
 ## In short
 
@@ -38,6 +65,8 @@ tmux session fixer-1a2b3c                         as now: attach, watch, type
 
 ## What the prototype showed
 
+This was `spike/podman`, in this repo's history (#7).
+
 On this box (24 CPUs, 31 GB, no swap; busy with other agents' builds), 2026-12-26. A Claude Code agent, started
 with a prompt in a tmux session, in a container with 6 GB and 4 CPUs, on a worktree of this repo:
 
@@ -58,11 +87,11 @@ with a prompt in a tmux session, in a container with 6 GB and 4 CPUs, on a workt
 | `podman kill`, then resume | every process gone, the pane `exited 137`; a new container in 0.5 s, and `claude --resume` still knew a word from its first prompt |
 | `clean` | the container and the agent's folder gone. The container's own layer had 17 KB in it |
 
-The prototype's containers, image and caches have been removed. To try it: `spike/podman/agent setup`, then `agent start <session> <worktree> <prompt>`.
+The prototype's containers, image and caches have been removed.
 
 ## The image
 
-`spike/podman/image.nix`, from the nixpkgs this repo's flake pins. It has links into `/nix/store` and no
+`podman/image.nix`, from the nixpkgs this repo's flake pins. It has links into `/nix/store` and no
 store paths, and the container mounts the host's store read-only and its daemon's socket. So:
 
 - the image is 207 KB, and a new one takes seconds;
@@ -73,8 +102,8 @@ store paths, and the container mounts the host's store read-only and its daemon'
 **Claude Code is the host's**, found on the runner's PATH at each start. Everything that writes
 `~/.claude` is then one version. `ntwk-tickets` is the host's too.
 
-The runner loads the image when it hasn't got the one its flake pins, and removes the last one once no
-container uses it. The image's paths need a gc root while it's in use, as the image itself only has links.
+`ntwk-agents-podman` loads the image when podman hasn't got the one it was built with, and removes the ones before it once no
+container uses them. The image's paths need a gc root while it's in use, as the image itself only has links.
 
 This needs Linux with nix's daemon. On a Mac, podman runs in a VM with its own store: that runner stays
 on tmux for now.
@@ -253,6 +282,11 @@ agentry (`~/work/actors/agentry`; images and recipes in `~/.config/agentry`; an 
 - An agent whose work needs podman itself, or files outside its workspace (this ticket needed both).
 
 ## Questions for Colin
+
+Answered on the ticket, 2026-12-27: (1) a fine-grained token, for wisp, pack, theater, ntwk, ntwk-agents, ntwk-tickets,
+ntwk-chat and keeper, and rulesets on `main` in the four without; (2) these limits, with 8 GB for nix's daemon; (3) yes, until each
+node has a key of its own; (4) yes, read-only, in its genesis; (5) by itself once, as an event, and a second crash waits;
+(6) `auto` mode stays. They were:
 
 1. **GitHub:** will you make the fine-grained token, and which repositories should it have? And should ntwk, ntwk-agents,
    ntwk-tickets and keeper get rulesets on `main` first? I'd do both before switching.

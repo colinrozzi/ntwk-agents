@@ -1,7 +1,7 @@
 //! `ntwk-agents`: start and manage coding agents on ntwk. The runtime and what runs in it:
 //! src/runtime.rs.
 //!
-//!   ntwk-agents runner [--name <name>] [--workspaces <dir>]
+//!   ntwk-agents runner [--name <name>] [--workspaces <dir>] [--socket <path>] [--github-token <file>]
 //!                                         run the agents started on this runner, in tmux; their
 //!                                         workspaces go in <dir>, else beside their repos, in .agents
 //!   ntwk-agents                           start, list and stop agents, in this terminal
@@ -23,10 +23,13 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use ntwk_agents::{Agent, App, Options, Runner, RunnerOptions};
+use ntwk_agents::{Agent, App, Options, Runner, RunnerOptions, Start};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
-const USAGE: &str = "usage: ntwk-agents runner [--name <name>] [--workspaces <dir>]
+const USAGE: &str = "usage: ntwk-agents runner [--name <name>] [--workspaces <dir>] [--socket <path>] [--github-token <file>]
+                                             --socket: tmux's, else $XDG_RUNTIME_DIR/tmux-<uid>/default;
+                                             --github-token: what agents in containers get, else in
+                                             ~/.config/ntwk-agents/github-token
        ntwk-agents                         the terminal
        ntwk-agents <command> [options]     one command, waiting until a runner has done it:
          runners [--json]
@@ -36,8 +39,11 @@ const USAGE: &str = "usage: ntwk-agents runner [--name <name>] [--workspaces <di
          work [--runner <runner>] <name> <repo>[,<repo>...][@<base>] [prompt...]
          work --ticket <ticket> [--runner <runner>] <name> <repo>[,<repo>...][@<base>] [prompt...]
                                              a ticket of ntwk-tickets as its brief, with the prompt
+         resume <name>                       one that crashed: the first time its runner does it
          stop <name>
          clean <name> [force]
+       start, run and work with [--container] run it in a container of its own, with limits, and there
+       with [--read <dir>], any number of times, it may read that folder too
        each with [--as coordinator]: signed by the agent that coordinates the others for you, with
        a key of its own; only whoever started an agent stops or cleans it
        each with [--timeout <seconds>] (60). Options go before a prompt or command. <name> may
@@ -79,7 +85,7 @@ async fn main() -> ExitCode {
     let r = match args.as_slice() {
         [] | ["cli"] => cli().await,
         ["runner", rest @ ..] => match runner_args(rest) {
-            Ok((name, workspaces)) => runner(name, workspaces).await,
+            Ok(options) => runner(options).await,
             Err(e) => Err(e),
         },
         [command, rest @ ..] if oneshot::COMMANDS.contains(command) => return oneshot::main(command, rest).await,
@@ -99,9 +105,10 @@ async fn main() -> ExitCode {
 
 // ── the runner ──────────────────────────────────────────────────────────────
 
-async fn runner(name: String, workspaces: Option<PathBuf>) -> Result<(), String> {
+async fn runner(options: RunnerOptions) -> Result<(), String> {
+    let name = options.name.clone();
     let mut opts = Options::new(home("runner"), ntwk_syncer::free_address()?);
-    opts.runner = Some(RunnerOptions { name: name.clone(), socket: None, workspaces });
+    opts.runner = Some(options);
     let app = App::run(opts).await?;
     println!("ntwk-agents runner {name}: running the agents started on it, in tmux (`tmux ls`)");
     println!("  data in {}; ctrl-c to stop (its agents keep running)", home("runner").display());
@@ -121,6 +128,10 @@ const HELP: &str = "  /runners                          the runners you have
                                     start Claude Code in a workspace of its own: a worktree of
                                     each repo from <base> (else its HEAD), on branch agent/...
   /ls                               your agents
+                                    /start, /run and /work with --container before the name run it
+                                    in a container of its own, with limits, and there with
+                                    --read <dir> it may read that folder too
+  /resume <name>                    go on with an agent that crashed
   /attach <name>                    how to get into an agent
   /stop <name>                      stop an agent
   /clean <name> [force]             remove a stopped agent's workspace (kept if that would lose
@@ -166,7 +177,9 @@ async fn run_cli() -> Result<App, String> {
 }
 
 fn attach(a: &Agent) -> String {
-    format!("tmux attach -t {}", a.session)
+    // where its runner said: tmux here may take another socket by itself
+    let socket = if a.socket.is_empty() { String::new() } else { format!("-S {} ", a.socket) };
+    format!("tmux {socket}attach -t {}", a.session)
 }
 
 fn describe(a: &Agent) -> String {
@@ -178,8 +191,15 @@ fn describe(a: &Agent) -> String {
                 doing => doing,
             };
             let note = if a.note.is_empty() { String::new() } else { format!("; {}", a.note) };
-            format!("{doing}: {}{note}", attach(a))
+            let crashed = match a.crashes {
+                0 => String::new(),
+                n => format!("; crashed {n} time{}, last: {}", if n == 1 { "" } else { "s" }, a.crash),
+            };
+            format!("{doing}: {}{note}{crashed}", attach(a))
         }
+        // its runner goes on with it by itself the first time
+        "crashed" if a.crashes == 1 || a.resume => format!("crashed: {}; resuming", a.crash),
+        "crashed" => format!("crashed {} times: {}; it waits for you to resume or stop it", a.crashes, a.crash),
         "ended" => format!("ended: {}", a.why),
         s => s.to_string(),
     };
@@ -203,20 +223,22 @@ fn where_(a: &Agent) -> String {
         let names: Vec<&str> = a.repos.iter().map(|r| r.rsplit('/').next().unwrap_or(r)).collect();
         format!("{}@{}", names.join(","), if a.base.is_empty() { "HEAD" } else { &a.base })
     };
-    place + &what_for
+    place + if a.container { " in a container" } else { "" } + &what_for
 }
 
-fn runner_args(args: &[&str]) -> Result<(String, Option<PathBuf>), String> {
-    let (mut name, mut workspaces) = (hostname(), None);
+fn runner_args(args: &[&str]) -> Result<RunnerOptions, String> {
+    let mut o = RunnerOptions { name: hostname(), containers: true, ..RunnerOptions::default() };
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match (*a, it.next()) {
-            ("--name", Some(n)) => name = n.to_string(),
-            ("--workspaces", Some(w)) => workspaces = Some(PathBuf::from(full(w)?)),
+            ("--name", Some(n)) => o.name = n.to_string(),
+            ("--workspaces", Some(w)) => o.workspaces = Some(PathBuf::from(full(w)?)),
+            ("--socket", Some(s)) => o.socket = Some(full(s)?),
+            ("--github-token", Some(t)) => o.github_token = Some(PathBuf::from(full(t)?)),
             _ => return Err(USAGE.to_string()),
         }
     }
-    Ok((name, workspaces))
+    Ok(o)
 }
 
 /// A path on the runner's machine, which may not be this one: a full path, or one from its home,
@@ -237,6 +259,25 @@ fn full(dir: &str) -> Result<String, String> {
     };
     let p = if p.is_absolute() { p } else { std::env::current_dir().map_err(|e| e.to_string())?.join(p) };
     Ok(std::fs::canonicalize(&p).unwrap_or(p).to_string_lossy().into_owned())
+}
+
+/// Whether an agent is to be in a container, and what it may read there, from the options before the
+/// rest of a terminal's /start, /run or /work
+fn container(mut rest: &str) -> Result<(Start, &str), String> {
+    let mut a = Start::default();
+    loop {
+        let (word, more) = rest.split_once(' ').map_or((rest, ""), |(w, m)| (w, m.trim_start()));
+        match word {
+            "--container" => (a.container, rest) = (true, more),
+            "--read" => {
+                let (dir, more) = more.split_once(' ').ok_or("--read <dir>, then the rest")?;
+                a.reads.push(there(dir)?.to_string());
+                rest = more.trim_start();
+            }
+            w if w.starts_with("--") => return Err(format!("no option {w}: --container, and --read <dir>")),
+            _ => return Ok((a, rest)),
+        }
+    }
 }
 
 /// `/work`'s repos (paths on the runner's machine) and base: `<repo>[,<repo>...][@<base>]`
@@ -320,6 +361,7 @@ impl Cli {
                 }
             }
             "/start" | "/run" => {
+                let (a, rest) = container(rest)?;
                 let mut words = rest.splitn(3, ' ');
                 let (name, dir, prompt) = (words.next().unwrap_or(""), words.next().unwrap_or(""), words.next().unwrap_or("").trim());
                 if name.is_empty() || dir.is_empty() {
@@ -327,10 +369,11 @@ impl Cli {
                 }
                 let run = if word == "/run" { "command" } else { "claude-code" };
                 let runner = self.runner().await?;
-                self.app.start(name, &runner, run, there(dir)?, prompt).await?;
+                self.app.start_agent(&Start { name: name.into(), runner, run: run.into(), dir: there(dir)?.into(), prompt: prompt.into(), ..a }).await?;
                 println!("  starting {name}");
             }
             "/work" => {
+                let (a, rest) = container(rest)?;
                 let mut words = rest.splitn(3, ' ');
                 let (name, spec, prompt) = (words.next().unwrap_or(""), words.next().unwrap_or(""), words.next().unwrap_or("").trim());
                 if name.is_empty() || spec.is_empty() {
@@ -338,8 +381,9 @@ impl Cli {
                 }
                 let (repos, base) = repos_and_base(spec)?;
                 let runner = self.runner().await?;
-                self.app.start_in(name, &runner, "claude-code", &repos, base, prompt).await?;
-                println!("  starting {name}, in a workspace of {}", repos.join(", "));
+                let of = repos.join(", ");
+                self.app.start_agent(&Start { name: name.into(), runner, run: "claude-code".into(), repos, base: base.into(), prompt: prompt.into(), ..a }).await?;
+                println!("  starting {name}, in a workspace of {of}");
             }
             "/clean" => {
                 let (name, force) = match rest.strip_suffix(" force") {
@@ -356,6 +400,11 @@ impl Cli {
                     "running" => println!("  {}", attach(&a)),
                     s => println!("  {} is {s}", a.name),
                 }
+            }
+            "/resume" => {
+                let a = self.agent(rest).await?;
+                self.app.resume(&a.id).await?;
+                println!("  resuming {}", a.name);
             }
             "/stop" => {
                 let a = self.agent(rest).await?;

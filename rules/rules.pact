@@ -8,7 +8,7 @@
 //
 // and an agent's, whose events are (each by whom):
 //
-//   kind agent\nname <name>\nrunner <key>\nrun <kind>\ndir <dir>\n[repos <repo> ...\nbase <ref>\n][for <id>\n]nonce <n>\n\n<prompt>
+//   kind agent\nname <name>\nrunner <key>\nrun <kind>\ndir <dir>\n[repos <repo> ...\nbase <ref>\n][for <id>\n][in container\n][reads <dir> ...\n]nonce <n>\n\n<prompt>
 //                                               the genesis, by you: start an agent. <kind> is
 //                                               claude-code (the prompt is its first message)
 //                                               or command (the prompt is the command line).
@@ -16,14 +16,21 @@
 //                                               workspace of its own: a worktree of each, from
 //                                               <ref>, on a branch of its own; else in <dir>.
 //                                               <id>: what it's for, a ticket of ntwk-tickets
-//                                               (these rules only keep it)
-//   kind running\nsession <session>\n[workspace <dir>\nbranch <branch>\n]
-//                                               by its runner: it's running; attach to <session>
+//                                               (these rules only keep it).
+//                                               in container: in one of its own, with limits (else
+//                                               in its runner's own way: tmux), where it may read
+//                                               <dir> ... too, and nothing else of yours
+//   kind running\nsession <session>\n[workspace <dir>\nbranch <branch>\n][socket <path>\n]
+//                                               by its runner: it's running; attach to <session>,
+//                                               on tmux's socket <path>
 //   kind activity\nis <working|idle|waiting>\n[note <note>\n]
 //                                               by its runner, while it runs: what it's doing.
 //                                               idle: it finished its turn (<note>: its result,
 //                                               shortened); waiting: on you (<note>: for what)
 //   kind stop\n                                 by whoever started it: stop it
+//   kind crashed\nwhy <why>\n                   by its runner: it was killed, and could be resumed
+//   kind resume\n                               by whoever started it, once it's crashed: go on
+//   kind resumed\n                              by its runner: it's running again
 //   kind ended\nwhy <why>\n                     by its runner: it ended, and why
 //   kind clean\nforce <yes|no>\n                by whoever started it: remove its workspace
 //                                               (unless forced, only if no work would be lost)
@@ -31,7 +38,7 @@
 //
 // An event by anyone else is ignored. Each new event's parents are the machine's heads, and
 // events are applied in the order every node agrees on: by depth, then id. An agent's status
-// follows: starting, running, stopping (asked to stop), ended.
+// follows: starting, running, crashed (until it's resumed), stopping (asked to stop), ended.
 //
 // What's by you is signed with my key, ntwk-me; or, by the agent that coordinates the others for me,
 // with its own, ntwk-coordinator (as-coordinator). Whoever started an agent is the one whose key did.
@@ -50,7 +57,7 @@ record agent {
     run: string,
     dir: string,
     prompt: string,
-    // starting, running, stopping or ended
+    // starting, running, crashed, stopping or ended
     status: string,
     // the tmux session, once running
     session: string,
@@ -76,6 +83,17 @@ record agent {
     cleans: u32,
     // and how many of those its runner has answered
     cleaned: u32,
+    // where it runs: container (one of its own, with limits), or "" (its runner's own way: tmux)
+    within: string,
+    // in a container: folders it may read besides its own (space between)
+    reads: string,
+    // the tmux socket its session is on, a full path; "" for tmux's own, or the runner didn't say
+    socket: string,
+    // how many times it has crashed, and why the last time
+    crashes: u32,
+    crash: string,
+    // crashed, and whoever started it has asked for it to be resumed
+    resume: bool,
 }
 
 record runner {
@@ -167,16 +185,19 @@ exports {
     ntwk:agents/rules.agents: func() -> list<agent>,
     ntwk:agents/rules.runners: func() -> list<runner>,
     // start an agent, for a ticket (its id) or "": answers its id
-    ntwk:agents/rules.start: func(name: string, runner: string, run: string, dir: string, prompt: string, repos: list<string>, base: string, for: string) -> result<string, string>,
+    ntwk:agents/rules.start: func(name: string, runner: string, run: string, dir: string, prompt: string, repos: list<string>, base: string, for: string, within: string, reads: list<string>) -> result<string, string>,
     ntwk:agents/rules.stop: func(agent: string) -> result<string, string>,
-    // remove an ended agent's workspace
+    ntwk:agents/rules.resume: func(agent: string) -> result<string, string>,
+    // remove an ended agent's workspace, and what else its runner keeps for it
     ntwk:agents/rules.clean: func(agent: string, force: bool) -> result<string, string>,
     // as a runner (with the key ntwk-runner): say who I am (answers my runner key), and what
     // became of an agent
     ntwk:agents/rules.announce: func(name: string) -> result<string, string>,
-    ntwk:agents/rules.running: func(agent: string, session: string, workspace: string, branch: string) -> result<string, string>,
+    ntwk:agents/rules.running: func(agent: string, session: string, workspace: string, branch: string, socket: string) -> result<string, string>,
     ntwk:agents/rules.activity: func(agent: string, activity: string, note: string) -> result<string, string>,
     ntwk:agents/rules.ended: func(agent: string, why: string) -> result<string, string>,
+    ntwk:agents/rules.crashed: func(agent: string, why: string) -> result<string, string>,
+    ntwk:agents/rules.resumed: func(agent: string) -> result<string, string>,
     ntwk:agents/rules.cleaned: func(agent: string, why: string) -> result<string, string>,
     // a watch notification arrived
     ntwk:agents/rules.noted: func(message: list<u8>) -> noted,

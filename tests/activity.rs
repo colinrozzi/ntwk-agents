@@ -45,7 +45,7 @@ impl Drop for Server {
 
 /// A runner on the server's socket, which is its own front end too. Answers its key
 async fn runner(home: &Path, keys: &Path, server: &Server) -> (App, String) {
-    let options = RunnerOptions { name: "test".into(), socket: Some(server.0.clone()), workspaces: None };
+    let options = RunnerOptions { name: "test".into(), socket: Some(server.0.clone()), ..RunnerOptions::default() };
     let app = App::run(Options { home: home.into(), keys: keys.into(), sync: ntwk_syncer::free_address().unwrap(), runner: Some(options), peers_dir: None, as_coordinator: false }).await.unwrap();
     for _ in 0..150 {
         if let Some(r) = app.runners().await.unwrap().first() {
@@ -139,7 +139,12 @@ async fn only_its_runner_says_what_an_agent_is_doing() {
 
 /// The commands of an event's hooks
 fn commands(event: &str) -> Vec<String> {
-    let settings: serde_json::Value = serde_json::from_str(&activity::claude_settings()).expect("the settings are JSON");
+    commands_in(event, false)
+}
+
+/// The same, in a container if `contained`
+fn commands_in(event: &str, contained: bool) -> Vec<String> {
+    let settings: serde_json::Value = serde_json::from_str(&activity::claude_settings(contained)).expect("the settings are JSON");
     let hooks = settings["hooks"][event].as_array().unwrap_or_else(|| panic!("no {event} hook"));
     hooks.iter().map(|h| h["hooks"][0]["command"].as_str().unwrap().to_string()).collect()
 }
@@ -175,6 +180,23 @@ fn claude_codes_hooks_say_what_its_doing() {
     assert_eq!(hook(&server, &commands("Notification")[0], input), said("waiting", "Claude needs your permission to use Bash"));
     let input = serde_json::json!({"tool_name": "AskUserQuestion", "tool_input": {"questions": [{"question": "Which one?", "options": []}]}});
     assert_eq!(hook(&server, &commands("PreToolUse")[1], input), said("waiting", "Which one?"));
+}
+
+/// In a container a hook writes a file in the agent's home, for ntwk-agents-podman to pass on
+#[test]
+fn in_a_container_the_hooks_say_it_in_a_file() {
+    let home = tempfile::tempdir().unwrap();
+    let said = |event: &str, input: serde_json::Value| {
+        let mut child = Command::new("sh").args(["-c", &commands_in(event, true)[0]]).env("HOME", home.path()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let _ = child.stdin.take().unwrap().write_all(input.to_string().as_bytes());
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success() && out.stdout.is_empty() && out.stderr.is_empty(), "a hook is silent: {out:?}");
+        assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 1, "and leaves nothing else");
+        activity::read(&std::fs::read_to_string(home.path().join(".ntwk-activity")).unwrap()).unwrap()
+    };
+    assert_eq!(said("UserPromptSubmit", serde_json::json!({"prompt": "hi"})), ("working".into(), "".into()));
+    let last = "Said \"no\", 100% C:\\dir é ✓ $(touch x) `y`;";
+    assert_eq!(said("Stop", serde_json::json!({"last_assistant_message": last})), ("idle".into(), last.into()));
 }
 
 #[test]

@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use ntwk_agents::{Agent, App, Options, RunnerOptions};
+use ntwk_agents::{Agent, App, Options, RunnerOptions, Start};
 
 struct Pair {
     front: App,
@@ -51,7 +51,7 @@ async fn pair_in(keys: &Path, test: &str, workspaces: Option<&Path>) -> Pair {
     let server = Server(socket.clone());
     let decoy = std::process::Command::new("tmux").args(["-L", &socket, "new-session", "-d", "-s", "decoy", "sleep", "600"]).status().unwrap();
     assert!(decoy.success());
-    let runner = App::run(opts(b.path(), keys, Some(RunnerOptions { name: "test".into(), socket: Some(socket.clone()), workspaces: workspaces.map(Path::to_path_buf) }))).await.unwrap();
+    let runner = App::run(opts(b.path(), keys, Some(RunnerOptions { name: "test".into(), socket: Some(socket.clone()), workspaces: workspaces.map(Path::to_path_buf), ..RunnerOptions::default() }))).await.unwrap();
     let front = App::run(opts(a.path(), keys, None)).await.unwrap();
     front.add_peer(runner.listen()).await.unwrap();
     // the runner's announcement arrives at the front end
@@ -270,13 +270,14 @@ async fn what_an_agent_is_for_is_kept_on_every_node_and_is_an_id() {
     let p = pair_in(keys.path(), "for", None).await;
     let rs = repos(work.path());
     let ticket = "3f".repeat(32);
-    let id = p.front.start_for(&ticket, "fixer", &p.key, "command", &rs, "", "true").await.unwrap();
+    let fixer = |ticket: &str| Start { r#for: ticket.into(), name: "fixer".into(), runner: p.key.clone(), run: "command".into(), repos: rs.clone(), prompt: "true".into(), ..Start::default() };
+    let id = p.front.start_agent(&fixer(&ticket)).await.unwrap();
     assert_eq!(until(&p.front, &id, "ended").await.r#for, ticket);
     assert_eq!(until(&p.runner, &id, "ended").await.r#for, ticket);
     // most are for nothing in particular, whatever their prompt says
     let id = p.front.start_in("other", &p.key, "command", &rs, "", &format!("true for {ticket}")).await.unwrap();
     assert_eq!(until(&p.front, &id, "ended").await.r#for, "");
-    let short = p.front.start_for("t-3f3f3f", "x", &p.key, "command", &rs, "", "true").await;
+    let short = p.front.start_agent(&fixer("t-3f3f3f")).await;
     assert!(short.unwrap_err().contains("64 hex"));
 }
 
