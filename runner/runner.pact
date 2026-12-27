@@ -27,9 +27,14 @@
 //
 // What an agent is doing, it says itself, by setting an option on its tmux session:
 //
-//   tmux set-option -t "$TMUX_PANE" @ntwk-activity "<working|idle|waiting> <a few words>"
+//   tmux set-option -t "$TMUX_PANE" @ntwk-activity "<working|idle|waiting|done|blocked> <a few words>"
 //
-// Any program may. Claude Code does with hooks the runner starts it with (activity.rs).
+// Any program may. Claude Code does with hooks the runner starts it with (activity.rs). One that said
+// it's working and then writes nothing to its terminal for ten minutes is `silent`, since then: the runner
+// says that, as no one else sees it.
+//
+// An agent that was moved here from the format before this keeps its session, workspace and conversation,
+// which are named by the id it had then.
 
 record spawn-spec {
     program: string,

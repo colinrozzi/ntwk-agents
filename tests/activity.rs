@@ -118,7 +118,7 @@ say "idle all done"
 async fn claim(app: &App, id: &str, is: &str) -> Result<(), String> {
     use ntwk_host::theater::pack_bridge::Value;
     let (_, core) = app.core().await?;
-    let args = [id, is, "lies"].iter().map(|x| Value::String(x.to_string())).collect();
+    let args = [id, is, "lies", ""].iter().map(|x| Value::String(x.to_string())).collect();
     ntwk_host::call(&core, "ntwk:agents/core.activity", args).await.map(|_| ())
 }
 
@@ -204,6 +204,30 @@ fn hooks_silent_from_the_start_mean_its_waiting() {
     assert_eq!(activity::unheard("100 95 yes"), None, "it's only just started");
     assert_eq!(activity::unheard("120 95 yes").unwrap().0, "waiting");
     assert_eq!(activity::unheard("120 95 "), None, "it has no hooks to hear from");
+}
+
+/// A turn that's over says how it left things, if its last message begins with that
+#[test]
+fn a_last_message_says_whether_its_done_blocked_or_waiting() {
+    let read = |x: &str| activity::read(x).map(|(is, note)| format!("{is}: {note}")).unwrap();
+    assert_eq!(read("idle Done: it's in PR 3"), "done: it's in PR 3");
+    assert_eq!(read("idle **Done:** it's in PR 3"), "done: it's in PR 3");
+    assert_eq!(read("idle **Blocked:** no disk left"), "blocked: no disk left");
+    assert_eq!(read("idle Waiting on the review of PR 3"), "waiting: on the review of PR 3");
+    assert_eq!(read("idle I'm done: almost"), "idle: I'm done: almost");
+    assert_eq!(read("idle é"), "idle: é");
+    assert_eq!(read("working Done: one of three"), "working: Done: one of three", "its turn isn't over");
+    assert_eq!(read("blocked by the build"), "blocked: by the build", "any program may say it itself");
+}
+
+#[test]
+fn one_thats_working_and_writes_nothing_is_silent() {
+    assert_eq!(activity::silent("working", "1000 95 yes", "900"), None, "it wrote a moment ago");
+    assert_eq!(activity::silent("working", "2000 95 yes", "900"), Some("900".to_string()));
+    for quiet in ["idle", "waiting", "done", "blocked"] {
+        assert_eq!(activity::silent(quiet, "2000 95 yes", "900"), None, "it said it would be");
+    }
+    assert_eq!(activity::silent("working", "2000 95 yes", ""), None, "nothing to go by");
 }
 
 // ── Claude Code itself ──────────────────────────────────────────────────────

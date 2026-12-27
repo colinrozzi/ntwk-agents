@@ -4,6 +4,9 @@
 //! app's node, agent core and (on a runner) runner as its children. The terminal front end and
 //! the tests are this host: they call the core through [`App`].
 
+extern crate alloc;
+
+pub mod migrate;
 pub mod runtime;
 
 use std::fs::File;
@@ -23,6 +26,9 @@ pub fn default_peers_dir() -> PathBuf {
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Agent {
     pub id: String,
+    /// the id it had before it was moved to this format ([`migrate`]), or empty: a name for it too, and
+    /// what its session and its branch are named by
+    pub was: String,
     pub name: String,
     /// who started it
     pub author: String,
@@ -38,11 +44,14 @@ pub struct Agent {
     pub session: String,
     /// why it ended
     pub why: String,
-    /// what it was doing when last heard from: working, idle (it finished its turn), waiting (on
-    /// you), or empty (it doesn't say)
+    /// what it was doing when last heard from: working, idle (its turn is over), waiting, done or
+    /// blocked; silent (it said it was working, and isn't heard from any more); or empty (it doesn't
+    /// say)
     pub activity: String,
-    /// a few words with that: its last result, or what it's waiting for
+    /// a few words with that: its last result, or what it's waiting for or blocked by
     pub note: String,
+    /// silent: since when, in seconds of Unix time
+    pub since: Option<u64>,
     /// with a workspace of its own: its repos, and the ref its worktrees start from
     pub repos: Vec<String>,
     pub base: String,
@@ -148,7 +157,8 @@ const CONTAINER: &str = "container";
 /// How often an unlisted core looks for others
 const LOOK: Duration = Duration::from_secs(1);
 
-/// How long nothing new must arrive for [`App::caught_up`], and the longest it waits for that
+/// How long nothing new must arrive, for [`App::caught_up`]: from this app's own store, if it's connected
+/// to no one; and before it gives up on the others
 const QUIET: Duration = Duration::from_millis(500);
 const PATIENCE: Duration = Duration::from_secs(5);
 
@@ -310,6 +320,7 @@ impl App {
             .iter()
             .map(|a| Agent {
                 id: string(field(a, "id")),
+                was: string(field(a, "was")),
                 name: string(field(a, "name")),
                 author: string(field(a, "author")),
                 runner: string(field(a, "runner")),
@@ -321,17 +332,18 @@ impl App {
                 why: string(field(a, "why")),
                 activity: string(field(a, "activity")),
                 note: string(field(a, "note")),
+                since: string(field(a, "since")).parse().ok(),
                 repos: string(field(a, "repos")).split_whitespace().map(String::from).collect(),
                 base: string(field(a, "base")),
                 workspace: string(field(a, "workspace")),
                 branch: string(field(a, "branch")),
                 r#for: string(field(a, "for")),
                 clean: string(field(a, "clean")),
-                cleans: if let Some(Value::U32(n)) = field(a, "cleans") { *n } else { 0 },
+                cleans: number(field(a, "cleans")),
                 container: string(field(a, "within")) == CONTAINER,
                 reads: string(field(a, "reads")).split_whitespace().map(String::from).collect(),
                 socket: string(field(a, "socket")),
-                crashes: if let Some(Value::U32(n)) = field(a, "crashes") { *n } else { 0 },
+                crashes: number(field(a, "crashes")),
                 crash: string(field(a, "crash")),
                 resume: matches!(field(a, "resume"), Some(Value::Bool(true))),
             })
@@ -384,33 +396,25 @@ impl App {
         runtime::call(&self.root, "ntwk:agents/peers.add-peer", vec![s(address)]).await.map(|_| ())
     }
 
-    /// Whether this app has caught up with the others it's connected to (none, if it's connected to
-    /// none): each has shown its key, every machine synced with it has arrived, and then nothing
-    /// more has for a while ([`QUIET`]). The protocol doesn't say when a machine is in step, so
-    /// quiet is the best sign there is. Gives up waiting after [`PATIENCE`]
+    /// Whether this app has caught up with the others it's connected to: it has every event they had when
+    /// this was called. None, if it's connected to none, and has read its own store. False, if nothing has
+    /// come from them for [`PATIENCE`] and that still isn't so
     pub async fn caught_up(&self) -> Result<Option<bool>, String> {
-        let start = tokio::time::Instant::now();
-        let (mut last, mut since) = (None, start);
+        let (mut last, mut since) = (None, tokio::time::Instant::now());
         loop {
-            // lines: `runner ...`, `agent ...`, and `peer <to|from> <who> syncing <n> machines`
-            let status = self.status().await?;
-            let peers: Vec<Vec<&str>> = status.lines().filter(|l| l.starts_with("peer ")).map(|l| l.split(' ').collect()).collect();
-            if peers.is_empty() {
-                return Ok(None);
-            }
-            let met: Vec<_> = peers.iter().filter(|p| p.get(2) != Some(&"connecting")).collect();
-            let here = status.lines().filter(|l| l.starts_with("runner ") || l.starts_with("agent ")).count();
-            let whole = met.len() == peers.len() && met.iter().all(|p| p.get(4).and_then(|n| n.parse::<usize>().ok()).is_some_and(|n| n <= here));
-            let any = !met.is_empty();
-            let now = Some((status.clone(), self.agents().await?));
-            if now != last {
-                (last, since) = (now, tokio::time::Instant::now());
-            }
-            if whole && since.elapsed() >= QUIET {
+            let step = self.call("in-step", vec![]).await?;
+            let (peers, events) = (number(field(&step, "peers")), number(field(&step, "events")));
+            if peers > 0 && matches!(field(&step, "whole"), Some(Value::Bool(true))) {
                 return Ok(Some(true));
             }
-            if start.elapsed() >= PATIENCE {
-                return Ok(any.then_some(false));
+            if last != Some((peers, events)) {
+                (last, since) = (Some((peers, events)), tokio::time::Instant::now());
+            }
+            if peers == 0 && since.elapsed() >= QUIET {
+                return Ok(None);
+            }
+            if since.elapsed() >= PATIENCE {
+                return Ok(Some(false));
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -447,6 +451,13 @@ fn items(v: &Value) -> &[Value] {
     match v {
         Value::List { items, .. } => items,
         _ => &[],
+    }
+}
+
+fn number(v: Option<&Value>) -> u32 {
+    match v {
+        Some(Value::U32(n)) => *n,
+        _ => 0,
     }
 }
 

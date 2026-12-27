@@ -1,8 +1,7 @@
 //! The agent core's entry: see core.pact. It holds no agent state of its own (agent-rules does);
 //! it owns the connections and the order things happen in:
 //!
-//! - a watch notification goes to the rules; if the sync policy changed (a machine arrived) the
-//!   protocol refreshes; the new events are pushed.
+//! - a watch notification goes to the rules, and the new events are pushed.
 //! - bytes from a peer go to the protocol, and what it answers goes back out.
 //!
 //! The protocol calls into the rules (ntwk:sync/app) while it runs: nothing here holds state
@@ -13,6 +12,7 @@
 extern crate alloc;
 
 use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
@@ -48,6 +48,8 @@ fn register() -> Result<(), String>;
 fn rules_setup(node: String, watcher: String) -> Result<String, String>;
 #[import(module = "ntwk:agents/rules", name = "me")]
 fn rules_me() -> String;
+#[import(module = "ntwk:agents/rules", name = "fleet")]
+fn rules_fleet() -> String;
 #[import(module = "ntwk:agents/rules", name = "as-coordinator")]
 fn rules_as_coordinator() -> Result<String, String>;
 #[import(module = "ntwk:agents/rules", name = "writer")]
@@ -69,7 +71,7 @@ fn rules_announce(name: String) -> Result<String, String>;
 #[import(module = "ntwk:agents/rules", name = "running")]
 fn rules_running(agent: String, session: String, workspace: String, branch: String, socket: String) -> Result<String, String>;
 #[import(module = "ntwk:agents/rules", name = "activity")]
-fn rules_activity(agent: String, activity: String, note: String) -> Result<String, String>;
+fn rules_activity(agent: String, activity: String, note: String, since: String) -> Result<String, String>;
 #[import(module = "ntwk:agents/rules", name = "ended")]
 fn rules_ended(agent: String, why: String) -> Result<String, String>;
 #[import(module = "ntwk:agents/rules", name = "crashed")]
@@ -80,6 +82,8 @@ fn rules_resume(agent: String) -> Result<String, String>;
 fn rules_resumed(agent: String) -> Result<String, String>;
 #[import(module = "ntwk:agents/rules", name = "noted")]
 fn rules_noted(message: Vec<u8>) -> Value;
+#[import(module = "ntwk:agents/rules", name = "heard")]
+fn rules_heard() -> Value;
 
 #[import(module = "ntwk:sync/protocol", name = "open")]
 fn sync_open(conn: String, initiator: bool) -> Value;
@@ -89,8 +93,6 @@ fn sync_closed(conn: String) -> bool;
 fn sync_receive(conn: String, data: Vec<u8>) -> Value;
 #[import(module = "ntwk:sync/protocol", name = "stored")]
 fn sync_stored(events: Value) -> Value;
-#[import(module = "ntwk:sync/protocol", name = "refresh")]
-fn sync_refresh() -> Value;
 #[import(module = "ntwk:sync/protocol", name = "peers")]
 fn sync_peers() -> Value;
 
@@ -99,9 +101,27 @@ struct Peer {
     conn: Option<String>,
 }
 
+/// Where a connection is with being in step (see in_step)
+#[derive(Default)]
+struct Round {
+    /// the peer was asked, and hasn't answered
+    asked: bool,
+    /// nothing was sent for what it said since, and none of its events came
+    quiet: bool,
+    /// it answered, and all was quiet: there's nothing more to come of what was said before
+    whole: bool,
+    /// how many times in_step has looked since it was asked
+    looked: u32,
+}
+
 struct State {
     peers: Vec<Peer>,
+    /// by connection, once in_step was asked for
+    rounds: BTreeMap<String, Round>,
 }
+
+/// How many times in_step looks for a peer's answer before it's asked again
+const PATIENCE: u32 = 20;
 
 static STATE: StateCell<State> = StateCell::new();
 
@@ -125,6 +145,13 @@ fn text(v: Option<&Value>) -> String {
     match v {
         Some(Value::String(x)) => x.clone(),
         _ => String::new(),
+    }
+}
+
+fn number(v: Option<&Value>) -> u32 {
+    match v {
+        Some(Value::U32(n)) => *n,
+        _ => 0,
     }
 }
 
@@ -179,6 +206,7 @@ fn act(out: Value) {
 
 fn forget(conn: &str) {
     STATE.with_mut(|st| {
+        st.rounds.remove(conn);
         for p in st.peers.iter_mut() {
             if p.conn.as_deref() == Some(conn) {
                 p.conn = None;
@@ -274,8 +302,8 @@ fn running(agent: String, session: String, workspace: String, branch: String, so
 }
 
 #[export(name = "ntwk:agents/core.activity")]
-fn activity(agent: String, activity: String, note: String) -> Value {
-    string(ready().and_then(|_| rules_activity(agent, activity, note)))
+fn activity(agent: String, activity: String, note: String, since: String) -> Value {
+    string(ready().and_then(|_| rules_activity(agent, activity, note, since)))
 }
 
 #[export(name = "ntwk:agents/core.ended")]
@@ -298,12 +326,55 @@ fn resumed(agent: String) -> Value {
     string(ready().and_then(|_| rules_resumed(agent)))
 }
 
+/// Whether this has all that the nodes it's connected to have. The protocol says nothing when two are in
+/// step, but a peer can be asked for something it always answers: told that there's nothing under the
+/// whole id of the fleet's genesis, it says that it has that. It takes what it's sent in turn, so once it
+/// has answered, all it had to say to what was sent before has come too. If this side sent nothing for
+/// any of that, and none of it was an event, there's nothing more to come. Else it's asked again: ask
+/// this until it's so
+#[export(name = "ntwk:agents/core.in-step")]
+fn in_step() -> Value {
+    let r = ready().map(|_| {
+        let (fleet, heard, peers) = (rules_fleet(), rules_heard(), sync_peers());
+        let mut whole = number(field(&heard, "unseen")) == 0;
+        for p in items(Some(&peers)) {
+            let conn = text(field(p, "conn"));
+            // asking before the fleet is active on it would end the connection
+            let active = items(field(p, "scopes")).iter().any(|sc| text(Some(sc)) == fleet);
+            let ask = STATE.with_mut(|st| {
+                let r = st.rounds.entry(conn.clone()).or_default();
+                whole &= r.whole;
+                r.looked += 1;
+                // one that's still reading its store may not know the genesis, and says nothing
+                let ask = active && !r.whole && (!r.asked || r.looked > PATIENCE);
+                if ask {
+                    *r = Round { asked: true, quiet: true, whole: false, looked: 0 };
+                }
+                ask
+            });
+            if ask {
+                let ask = format!("range {} {} {} 0", fleet, fleet, "0".repeat(64));
+                let _ = tcp_send(conn, format!("{}\n{}", ask.len(), ask).into_bytes());
+            }
+        }
+        Value::Record {
+            type_name: "step".to_string(),
+            fields: vec![
+                ("peers".to_string(), Value::U32(items(Some(&peers)).len() as u32)),
+                ("whole".to_string(), Value::Bool(whole)),
+                ("events".to_string(), Value::U32(number(field(&heard, "events")))),
+            ],
+        }
+    });
+    answer(r, ValueType::Record("step".to_string()))
+}
+
 // ── ntwk:agents/peers ───────────────────────────────────────────────────────
 
 #[export(name = "ntwk:agents/peers.setup")]
 fn setup(node: String, listen: String) -> Value {
     string((|| {
-        STATE.set(State { peers: Vec::new() });
+        STATE.set(State { peers: Vec::new(), rounds: BTreeMap::new() });
         register()?;
         let me = rules_setup(node, self_id())?;
         tcp_listen(listen.clone()).map_err(|e| format!("listening on {}: {}", listen, e))?;
@@ -344,7 +415,7 @@ fn tick() -> Value {
 #[export(name = "ntwk:agents/peers.status")]
 fn status() -> Value {
     string(ready().map(|_| {
-        let mut out = format!("key {}\n", rules_me());
+        let mut out = format!("key {}\nfleet {}\n", rules_me(), rules_fleet());
         for r in items(Some(&rules_runners())) {
             out.push_str(&format!("runner {} {}\n", &text(field(r, "key"))[..8], text(field(r, "name"))));
         }
@@ -357,7 +428,7 @@ fn status() -> Value {
                 _ => "connecting".to_string(),
             };
             let dir = if matches!(field(p, "initiator"), Some(Value::Bool(true))) { "to" } else { "from" };
-            out.push_str(&format!("peer {} {} syncing {} machines\n", dir, who, items(field(p, "scopes")).len()));
+            out.push_str(&format!("peer {} {} {}\n", dir, who, if items(field(p, "scopes")).is_empty() { "not syncing" } else { "syncing" }));
         }
         out
     }))
@@ -382,7 +453,20 @@ fn handle_connection_transfer(conn: String) -> Value {
 
 #[export(name = "theater:simple/tcp-client.on-data")]
 fn on_data(conn: String, data: Vec<u8>) -> Value {
-    act(sync_receive(conn, data));
+    let before = rules_heard();
+    let out = sync_receive(conn.clone(), data);
+    let after = rules_heard();
+    let same = |what: &str| number(field(&before, what)) == number(field(&after, what));
+    let quiet = same("admitted") && items(field(&out, "send")).is_empty();
+    STATE.with_mut(|st| {
+        if let Some(r) = st.rounds.get_mut(&conn).filter(|r| r.asked) {
+            r.quiet &= quiet;
+            if !same("answers") {
+                (r.asked, r.whole) = (false, r.quiet);
+            }
+        }
+    });
+    act(out);
     unit(Ok(()))
 }
 
@@ -396,16 +480,10 @@ fn on_close(conn: String, _reason: String) -> Value {
 /// The node's watch: the rules place what arrived, then it's synced
 #[export(name = "theater:simple/message-server-client.handle-send")]
 fn handle_send(message: Vec<u8>) -> Value {
-    if ready().is_err() {
-        return unit(Ok(()));
-    }
-    let noted = rules_noted(message);
-    if matches!(field(&noted, "policy"), Some(Value::Bool(true))) {
-        act(sync_refresh());
-    }
-    if let Some(events) = field(&noted, "events") {
-        if !items(Some(events)).is_empty() {
-            act(sync_stored(events.clone()));
+    if ready().is_ok() {
+        let new = rules_noted(message);
+        if !items(Some(&new)).is_empty() {
+            act(sync_stored(new));
         }
     }
     unit(Ok(()))

@@ -45,8 +45,8 @@ struct State {
     workspaces: String,
     /// (agent, what) published, until the core shows it: not published again meanwhile
     done: BTreeSet<(String, String)>,
-    /// agent -> the activity and note last published, which the core may not show yet
-    told: BTreeMap<String, (String, String)>,
+    /// agent -> what it was last published to be doing, which the core may not show yet
+    told: BTreeMap<String, Doing>,
 }
 
 static STATE: StateCell<State> = StateCell::new();
@@ -249,10 +249,12 @@ fn kill(session: &str) {
     let _ = tmux_of(session, &["kill-session", "-t", &format!("={}", session)]);
 }
 
+/// What an agent is doing, a few words with that, and, if it's silent, since when
+type Doing = (String, String, String);
+
 /// What a session's pane says of its agent
 struct Said {
-    /// what it's doing (activity and note)
-    doing: Option<(String, String)>,
+    doing: Option<Doing>,
     /// in a container: that's been made, and the agent started in it
     up: bool,
     /// why it ended, when its status alone doesn't say
@@ -280,15 +282,19 @@ fn pane(session: &str) -> Pane {
     }
     // -u: else, without a UTF-8 locale, tmux answers _ for anything not ASCII (and for newlines).
     // The activity is last, as it may be more than a line
-    let ask = format!("#{{pane_dead}} #{{pane_dead_status}}\n%s #{{session_created}} #{{{}}}\n#{{{}}} #{{{}}}\n#{{{}}}", activity::HOOKED, activity::UP, activity::WHY, activity::OPTION);
+    let ask = format!("#{{pane_dead}} #{{pane_dead_status}}\n%s #{{session_created}} #{{{}}}\n{}\n#{{{}}} #{{{}}}\n#{{{}}}", activity::HOOKED, activity::HEARD, activity::UP, activity::WHY, activity::OPTION);
     match tmux_of(session, &["-u", "display-message", "-p", "-t", &pane_of(session), &ask]) {
         Ok((0, out)) => {
-            let mut parts = out.splitn(4, '\n');
+            let mut parts = out.splitn(5, '\n');
             let mut next = || parts.next().unwrap_or("");
-            let (pane, times, box_, said) = (next(), next(), next(), next());
+            let (pane, times, heard, box_, said) = (next(), next(), next(), next(), next());
             let (up, why) = box_.split_once(' ').unwrap_or((box_, ""));
             // (an option set with a space at its end keeps it)
-            let said = Said { doing: activity::read(said).or_else(|| activity::unheard(times)), up: up == "yes", why: why.trim().to_string() };
+            let doing = activity::read(said).or_else(|| activity::unheard(times)).map(|(is, note)| match activity::silent(&is, times, heard) {
+                Some(since) => ("silent".to_string(), String::new(), since),
+                None => (is, note, String::new()),
+            });
+            let said = Said { doing, up: up == "yes", why: why.trim().to_string() };
             match pane.trim().split_once(' ') {
                 Some(("1", status)) => Pane::Dead(status.to_string(), said),
                 _ if pane.trim() == "1" => Pane::Dead(String::new(), said),
@@ -303,6 +309,22 @@ fn pane(session: &str) -> Pane {
 fn session_name(name: &str, id: &str) -> String {
     let clean: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).collect();
     format!("{}-{}", clean, &id[..6.min(id.len())])
+}
+
+/// The id an agent had when it was started. Its session, workspace and conversation are named by it, so
+/// one that was moved from the format before this keeps them
+fn first_id(a: &Value) -> String {
+    let was = text(field(a, "was"));
+    if was.is_empty() {
+        text(field(a, "id"))
+    } else {
+        was
+    }
+}
+
+/// An agent's session
+fn session_for(a: &Value) -> String {
+    session_name(&text(field(a, "name")), &first_id(a))
 }
 
 /// A UUID made from an agent's id, for its Claude Code session (version 4, its variant bits set)
@@ -358,7 +380,7 @@ fn command(a: &Value, again: bool) -> Vec<String> {
     match text(field(a, "run")).as_str() {
         "claude-code" => {
             // named as the agent, so other sessions can message it by that name
-            let mut c = vec!["claude".to_string(), if again { "--resume" } else { "--session-id" }.to_string(), uuid(&text(field(a, "id"))), "--name".to_string(), text(field(a, "name")), "--settings".to_string(), activity::claude_settings(contained(a))];
+            let mut c = vec!["claude".to_string(), if again { "--resume" } else { "--session-id" }.to_string(), uuid(&first_id(a)), "--name".to_string(), text(field(a, "name")), "--settings".to_string(), activity::claude_settings(contained(a))];
             if !prompt.trim().is_empty() {
                 c.push(prompt);
             }
@@ -406,13 +428,13 @@ fn tell_as(id: &str, once: &str, what: &str, detail: &str, ws: Option<&Workspace
 
 /// Publish what an agent is doing, if that's news. One at a time: the next waits until the core
 /// shows the last, so each follows the one before. Answers whether there's nothing on its way
-fn tell_activity(a: &Value, id: &str, doing: Option<(String, String)>) -> bool {
-    let shown = (text(field(a, "activity")), text(field(a, "note")));
+fn tell_activity(a: &Value, id: &str, doing: Option<Doing>) -> bool {
+    let shown = (text(field(a, "activity")), text(field(a, "note")), text(field(a, "since")));
     if STATE.with(|st| st.told.get(id).map_or(false, |t| *t != shown)) {
         return false;
     }
     let Some(doing) = doing.filter(|d| *d != shown) else { return true };
-    match call("activity", vec![s(id), s(&doing.0), s(&doing.1)]) {
+    match call("activity", vec![s(id), s(&doing.0), s(&doing.1), s(&doing.2)]) {
         Ok(_) => {
             log(format!("agent-runner: {} {}: {}", &id[..8], doing.0, doing.1));
             STATE.with_mut(|st| st.told.insert(id.to_string(), doing));
@@ -593,7 +615,7 @@ fn reap(mine: &[&Value]) {
             "crashed" => goes_on(a),
             _ => true,
         })
-        .map(|a| session_name(&text(field(a, "name")), &text(field(a, "id"))))
+        .map(|a| session_for(a))
         .collect();
     if STATE.with(|st| st.kept.as_ref() == Some(&live)) {
         return;
@@ -715,7 +737,7 @@ fn reconcile() -> Result<(), String> {
     reap(&mine);
     for a in mine {
         let id = text(field(a, "id"));
-        let session = session_name(&text(field(a, "name")), &id);
+        let session = session_for(a);
         match text(field(a, "status")).as_str() {
             "starting" => match pane(&session) {
                 // its container is being made
@@ -726,6 +748,9 @@ fn reconcile() -> Result<(), String> {
                 }
                 // it's up, or a runner before this one started it
                 Pane::Alive(_) | Pane::Dead(..) => tell_with(&id, "running", &session, workspace(a, &session).as_ref()),
+                // one that was moved here ran before that: what became of it may still be on its way, from
+                // where that was signed. It isn't started again
+                Pane::Gone if !text(field(a, "was")).is_empty() => {}
                 Pane::Gone if !STATE.with(|st| st.done.contains(&(id.clone(), "running".to_string()))) => start(a, &id, &session, false),
                 Pane::Gone => {}
             },

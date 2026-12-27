@@ -183,6 +183,8 @@ When you're done, or can't go on without a person, say so on the ticket: what yo
 
 `--as runner` signs it as the runner you're on, not as the person whose machine it is: never leave it out. If there's no ntwk-tickets on your PATH, $NTWK_TICKETS may say where it is. If you can't report there, say so in your last message.
 
+Begin the last message of each turn with how you stand, as others only see that: `Done:`, `Blocked:` and by what, or `Waiting on` and whom or what.
+
 Found something else that needs doing? Leave it, and open a ticket for it, as part of this one:
 
     ntwk-tickets new --as runner --parent {name} {project} 'its title' 'what you found, and how to see it'

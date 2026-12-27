@@ -1,32 +1,46 @@
-// The agents' rules: what their events say, who may write each, and who they sync with. A
-// package: the agent core links it with ntwk-sync (to which it gives ntwk:sync/app) and
-// ntwk-client (its node).
+// The fleet's rules: what its events say, which of them count, the order they're in, and who they
+// sync with. A package: the agent core links it with ntwk-sync (to which it gives ntwk:sync/app),
+// ntwk-causal (which hands it events after their parents) and ntwk-client (its node).
 //
-// Two kinds of state machine. A runner's (one event, by the runner's own key, ntwk-runner):
+// The fleet is a ntwk: all of a person's runners and agents are events of it. These rules are a state
+// machine over that: they take the ntwk any signed event can arrive in, and accept the ones that count.
+// The bodies (an <id> is `sha256:` and 64 hex, a <key> `ed25519:` and 64 hex):
 //
-//   kind runner\nname <name>\n                  a runner: what it's called
+//   kind fleet\n                                the genesis: its author is the fleet's owner. Nothing in
+//                                               it varies, so each node of theirs makes the same one,
+//                                               and none has to be told which fleet is theirs
+//   kind add\nrunner <key>\nname <name>\n       by the owner: a runner, and what it's called
+//   kind add\ncoordinator <key>\n               by the owner: the agent that coordinates the others
 //
-// and an agent's, whose events are (each by whom):
-//
-//   kind agent\nname <name>\nrunner <key>\nrun <kind>\ndir <dir>\n[repos <repo> ...\nbase <ref>\n][for <id>\n][in container\n][reads <dir> ...\n]nonce <n>\n\n<prompt>
-//                                               the genesis, by you: start an agent. <kind> is
+//   kind agent\nname <name>\nrunner <key>\nrun <kind>\ndir <dir>\n[repos <repo> ...\nbase <ref>\n][for <id>\n][in container\n][reads <dir> ...\n]nonce <n>\n[was <id>\n]\n<prompt>
+//                                               by the owner or the coordinator: start an agent, on a
+//                                               runner of the fleet. Its id is this event's. <kind> is
 //                                               claude-code (the prompt is its first message)
 //                                               or command (the prompt is the command line).
 //                                               With repos (full paths, or ~/ ones), it works in a
 //                                               workspace of its own: a worktree of each, from
 //                                               <ref>, on a branch of its own; else in <dir>.
-//                                               <id>: what it's for, a ticket of ntwk-tickets
-//                                               (these rules only keep it).
+//                                               for: a ticket of ntwk-tickets (these rules only keep
+//                                               it).
 //                                               in container: in one of its own, with limits (else
 //                                               in its runner's own way: tmux), where it may read
-//                                               <dir> ... too, and nothing else of yours
+//                                               <dir> ... too, and nothing else of yours.
+//                                               was: the id it had before it was moved here from the
+//                                               format before this one (src/migrate.rs)
+//
+// and the ones about an agent, each with a line `agent <id>` after its kind:
+//
 //   kind running\nsession <session>\n[workspace <dir>\nbranch <branch>\n][socket <path>\n]
 //                                               by its runner: it's running; attach to <session>,
 //                                               on tmux's socket <path>
-//   kind activity\nis <working|idle|waiting>\n[note <note>\n]
+//   kind activity\nis <what>\n[note <note>\n][since <seconds>\n]
 //                                               by its runner, while it runs: what it's doing.
-//                                               idle: it finished its turn (<note>: its result,
-//                                               shortened); waiting: on you (<note>: for what)
+//                                               As it says itself: working; idle, its turn is over
+//                                               (<note>: its result, shortened); waiting (<note>: for
+//                                               what, on you if that doesn't say); done; blocked
+//                                               (<note>: by what). As its runner sees: silent, it said
+//                                               it was working, and nothing has been heard from it
+//                                               since <seconds> (of Unix time)
 //   kind stop\n                                 by whoever started it: stop it
 //   kind crashed\nwhy <why>\n                   by its runner: it was killed, and could be resumed
 //   kind resume\n                               by whoever started it, once it's crashed: go on
@@ -36,18 +50,36 @@
 //                                               (unless forced, only if no work would be lost)
 //   kind cleaned\nwhy <why>\n                   by its runner: removed (why: done), or kept
 //
-// An event by anyone else is ignored. Each new event's parents are the machine's heads, and
-// events are applied in the order every node agrees on: by depth, then id. An agent's status
-// follows: starting, running, crashed (until it's resumed), stopping (asked to stop), ended.
+// What counts is judged by what its author had seen, the events it descends from, and nothing else: who
+// had been added by then, and that the agent it's about was there. So every node judges it alike,
+// whenever it arrives, and once: nothing that comes later changes it.
 //
-// What's by you is signed with my key, ntwk-me; or, by the agent that coordinates the others for me,
-// with its own, ntwk-coordinator (as-coordinator). Whoever started an agent is the one whose key did.
+// What's accepted is a graph as well, the input's without the rest: an accepted event follows its
+// parents, or, for one that doesn't count, that one's nearest ancestors that do. The order is this
+// graph's, by depth (the genesis 0, any other one more than the deepest it follows), then id. An agent
+// is what the events about it make of it in that order (src/agent.rs). Its status is starting, running,
+// crashed (until it's resumed), stopping (asked to stop) or ended. A new event's parents are this graph's
+// heads (what nothing accepted follows), so it descends from all its author has seen that counts; but an
+// add follows only the genesis, so that adding again is the same event.
 //
-// For now one person: every machine syncs with the nodes of my own key (ntwk-me), and nothing
-// else.
+// The accepted events aren't written as a ntwk of their own yet: each node works them out. `follows` in
+// src/lib.rs is what an accept's parents would be.
+//
+// What's by you is signed with my key, ntwk-me, which is the owner's; or, by the agent that coordinates
+// the others for me, with its own, ntwk-coordinator (as-coordinator). Whoever started an agent is the one
+// whose key did. A runner writes with its own, ntwk-runner. The owner adds both by itself, when a runner
+// starts or the coordinator starts an agent: these rules run where the owner's key is.
+//
+// For now one person: the fleet syncs, whole and under its id, with the nodes of my own key (ntwk-me),
+// and nothing else.
+//
+// Ids and keys are named with their algorithm in events and by the node. The protocol wants bare hex,
+// and front ends are given it: both take these exports, so ids and keys are 64 hex in all of them.
 
 record agent {
     id: string,
+    // the id it had before it was moved to this format, or ""
+    was: string,
     name: string,
     // who started it
     author: string,
@@ -63,11 +95,13 @@ record agent {
     session: string,
     // why it ended
     why: string,
-    // what it was doing when last heard from: working, idle (it finished its turn), waiting (on
-    // you), or "" (it doesn't say)
+    // what it was doing when last heard from: working, idle (its turn is over), waiting, done or
+    // blocked; silent (it said it was working, and isn't heard from any more); or "" (it doesn't say)
     activity: string,
-    // a few words with that: its last result, or what it's waiting for
+    // a few words with that: its last result, or what it's waiting for or blocked by
     note: string,
+    // silent: since when, in seconds of Unix time, else ""
+    since: string,
     // with a workspace: its repos (full paths, or from the runner's home, ~/; space between), and
     // where its worktrees start
     repos: string,
@@ -140,12 +174,34 @@ record notification {
     stored: list<stored>,
 }
 
-// what a watch notification changed
-record noted {
-    // the new events, for ntwk-sync to push
-    events: list<stored-event>,
-    // the sync policy changed (a machine arrived): ntwk-sync should refresh
-    policy: bool,
+// ntwk-causal's (../ntwk/causal/package/causal.pact), whose `event` this is
+record given {
+    id: string,
+    ntwk: string,
+    parents: list<string>,
+    waits-for: option<list<string>>,
+}
+
+record place {
+    depth: u32,
+    id: string,
+}
+
+record waiting {
+    id: string,
+    parents: list<string>,
+}
+
+// what tells the core that it's in step with a peer (core/src/lib.rs, in-step)
+record heard {
+    // the fleet's events held here
+    events: u32,
+    // events of peers' that the node took and hasn't told of yet: what there is may be about to change
+    unseen: u32,
+    // how many events of peers' the node has taken
+    admitted: u32,
+    // how many times a peer has said it holds the fleet's genesis, by listing that alone
+    answers: u32,
 }
 
 imports {
@@ -167,6 +223,13 @@ imports {
         watch: func(watcher: string, sms: option<list<string>>, since: option<u64>) -> result<string, string>,
         unwatch: func(watch: string) -> result<_, string>,
     }
+    ntwk:causal/delivery {
+        take: func(ntwk: string, events: list<given>) -> list<place>,
+        delivered: func(ntwk: string, start: option<place>) -> list<place>,
+        heads: func(ntwk: string) -> list<string>,
+        waiting: func(ntwk: string) -> list<waiting>,
+        missing: func(ntwk: string) -> list<string>,
+    }
     ntwk:client/events {
         read: func(text: list<u8>) -> result<event, string>,
         notification: func(message: list<u8>) -> option<notification>,
@@ -177,6 +240,8 @@ exports {
     // once: the node, and the actor its watch tells (pass those messages to noted). Answers my key
     ntwk:agents/rules.setup: func(node: string, watcher: string) -> result<string, string>,
     ntwk:agents/rules.me: func() -> string,
+    // the fleet's id
+    ntwk:agents/rules.fleet: func() -> string,
     // sign what I'd write with the key ntwk-coordinator from now on (if the app was given it), which
     // is made if there's none: answers it
     ntwk:agents/rules.as-coordinator: func() -> result<string, string>,
@@ -190,17 +255,18 @@ exports {
     ntwk:agents/rules.resume: func(agent: string) -> result<string, string>,
     // remove an ended agent's workspace, and what else its runner keeps for it
     ntwk:agents/rules.clean: func(agent: string, force: bool) -> result<string, string>,
-    // as a runner (with the key ntwk-runner): say who I am (answers my runner key), and what
+    // as a runner (with the key ntwk-runner): join the fleet (answers my runner key), and say what
     // became of an agent
     ntwk:agents/rules.announce: func(name: string) -> result<string, string>,
     ntwk:agents/rules.running: func(agent: string, session: string, workspace: string, branch: string, socket: string) -> result<string, string>,
-    ntwk:agents/rules.activity: func(agent: string, activity: string, note: string) -> result<string, string>,
+    ntwk:agents/rules.activity: func(agent: string, activity: string, note: string, since: string) -> result<string, string>,
     ntwk:agents/rules.ended: func(agent: string, why: string) -> result<string, string>,
     ntwk:agents/rules.crashed: func(agent: string, why: string) -> result<string, string>,
     ntwk:agents/rules.resumed: func(agent: string) -> result<string, string>,
     ntwk:agents/rules.cleaned: func(agent: string, why: string) -> result<string, string>,
-    // a watch notification arrived
-    ntwk:agents/rules.noted: func(message: list<u8>) -> noted,
+    // a watch notification arrived: answers the new events, for ntwk-sync to push
+    ntwk:agents/rules.noted: func(message: list<u8>) -> list<stored-event>,
+    ntwk:agents/rules.heard: func() -> heard,
 
     ntwk:sync/app.key: func() -> string,
     ntwk:sync/app.sign: func(data: list<u8>) -> result<list<u8>, string>,
