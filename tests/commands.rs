@@ -405,7 +405,7 @@ async fn a_ticket_is_handed_to_an_agent_and_each_names_the_other() {
 
     // its prompt, whole and as one argument (the agent's record has it as it was sent)
     let prompt = a["prompt"].as_str().unwrap();
-    for x in ["# Fix the timer", "It's late;\n\nby a \"lot\".", "Only on $Mondays.", "mind the --tests", "ntwk-tickets comment --as runner t-3f9a2c3f9a2c "] {
+    for x in ["# Fix the timer", "It's late;\n\nby a \"lot\".", "Only on $Mondays.", "mind the --tests", "ntwk-tickets comment --as runner t-3f9a2c3f9a2c ", "ntwk-tickets new --as runner --parent t-3f9a2c3f9a2c cdcdcdcdcdcd "] {
         assert!(prompt.contains(x), "no {x:?} in {prompt}");
     }
     let args = w.at("src/.agents").join(session(&line)).join("one/claude-args");
@@ -445,7 +445,7 @@ async fn a_ticket_that_cannot_be_handed_over_starts_no_agent() {
     let tickets = stand_in_tickets(&w, &"ee".repeat(32));
     let o = w.with_tickets(&tickets, &work).await;
     assert_eq!(o.status.code(), Some(1));
-    assert!(err(&o).contains("only its reporter and its assignee may"), "{o:?}");
+    assert!(err(&o).contains("only its reporter, its owner and its assignee may"), "{o:?}");
 
     // the runner can't be made a member
     let tickets = stand_in_tickets(&w, r.key());
@@ -455,6 +455,11 @@ async fn a_ticket_that_cannot_be_handed_over_starts_no_agent() {
     assert!(err(&o).contains("ntwk-tickets project: not today"), "{o:?}");
     assert!(w.json("ls").await.is_empty());
 
+    // one a runner of mine opened is mine to hand over: this gets as far as the agent's start
+    let ticket = std::fs::read_to_string(w.at("tickets/ticket")).unwrap();
+    let mut ticket: serde_json::Value = serde_json::from_str(&ticket).unwrap();
+    (ticket["reporter"], ticket["owner"]) = ("ee".repeat(32).into(), r.key().into());
+    std::fs::write(w.at("tickets/ticket"), ticket.to_string()).unwrap();
     // and an agent that didn't start leaves the ticket as it was
     std::fs::remove_file(w.at("tickets/refuse")).unwrap();
     w.asked();
