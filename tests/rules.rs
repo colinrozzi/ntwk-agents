@@ -1,9 +1,13 @@
 //! What counts, whoever wrote it: fleets of events signed here, as a node that doesn't refuse what
 //! ntwk-agents does could write them, read by an app on its own.
 
-use std::collections::BTreeMap;
-use std::path::Path;
+mod accepts;
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::time::Duration;
+
+use accepts::{accepts, nearest, stored, Accepts};
 use ed25519_dalek::{Signer, SigningKey};
 use ntwk_agents::{Agent, App, Options, Runner};
 use ntwk_event::{encode, id_of, to_sign};
@@ -73,21 +77,42 @@ impl Store {
     }
 
     /// What an app makes of these, once it has read them all: the runners, and the agents by name. It's
-    /// the same whatever order they came in
+    /// the same whatever order they came in, and so is what it writes that it accepts
     async fn read(&self) -> (Vec<Runner>, BTreeMap<String, Agent>) {
+        let (runners, agents, _) = self.read_with(None).await;
+        (runners, agents)
+    }
+
+    /// The same, and what each app wrote. With `node`, all are one node: with the key of this name and file
+    async fn read_with(&self, node: Option<(&str, &str)>) -> (Vec<Runner>, BTreeMap<String, Agent>, Vec<Accepts>) {
         let written: Vec<usize> = (0..self.0.len()).collect();
         // every other one first, and those last to first: most come before what they follow
         let mixed = written.iter().rev().filter(|i| *i % 2 == 0).chain(written.iter().filter(|i| *i % 2 == 1)).copied().collect();
-        let mut all = Vec::new();
+        let (mut all, mut wrote) = (Vec::new(), Vec::new());
         for order in [written.clone(), written.into_iter().rev().collect(), mixed] {
             let home = tempfile::tempdir().unwrap();
+            if let Some((name, key)) = node {
+                for (folder, file, text) in [("keys", format!("{name}.key"), key), ("node", "key".to_string(), name)] {
+                    std::fs::create_dir(home.path().join(folder)).unwrap();
+                    std::fs::write(home.path().join(folder).join(file), text).unwrap();
+                }
+            }
             let app = self.run(home.path(), &order).await;
             assert_eq!(app.caught_up().await.unwrap(), None, "it's connected to no one");
             let agents = app.agents().await.unwrap().into_iter().map(|a| (a.name.clone(), a)).collect();
             all.push((app.runners().await.unwrap(), agents));
+
+            let accepts = accepts(home.path(), &self.0[0].0);
+            let counted: BTreeSet<&String> = accepts.graph.keys().collect();
+            for (event, follows) in &accepts.graph {
+                assert_eq!(*follows, nearest(home.path(), event, &counted), "what {event} follows");
+            }
+            wrote.push(accepts);
         }
         assert!(all.iter().all(|x| format!("{x:?}") == format!("{:?}", all[0])), "whatever order they came in: {all:#?}");
-        all.pop().unwrap()
+        assert!(wrote.iter().all(|x| x.graph == wrote[0].graph), "and what counts: {wrote:#?}");
+        let (runners, agents) = all.pop().unwrap();
+        (runners, agents, wrote)
     }
 }
 
@@ -199,4 +224,101 @@ async fn what_arrives_late_takes_its_place() {
     s.write(&r, &[&run], &on("ended", &a, "why first\n"));
     let (_, agents) = s.read().await;
     assert_eq!(agents["a"].why, "first");
+}
+
+/// What counts is written as a ntwk of the node's own: an accept for each event that does, which follows the
+/// accepts of what that follows
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_accept_follows_the_nearest_accepted_ancestors() {
+    let (r, stranger) = (Who(2), Who(3));
+    let (mut s, fleet) = Store::new();
+    let add = s.write(&OWNER, &[&fleet], &runner(&r, "r"));
+    let a = s.write(&OWNER, &[&add], &agent("a", &r));
+    let one = s.write(&r, &[&a], &on("running", &a, "session s\n"));
+    let two = s.write(&OWNER, &[&a], &on("stop", &a, ""));
+    // rejected: one after another, one that joins two, and one that follows only the genesis
+    let x = s.write(&stranger, &[&one], &on("stop", &a, ""));
+    let y = s.write(&stranger, &[&x], &on("ended", &a, "why x\n"));
+    let z = s.write(&stranger, &[&y, &two], &on("ended", &a, "why z\n"));
+    let w = s.write(&stranger, &[&fleet], &runner(&stranger, "mine"));
+    let after_y = s.write(&r, &[&y], &on("activity", &a, "is idle\n"));
+    let after_z = s.write(&r, &[&z], &on("activity", &a, "is done\n"));
+    let after_w = s.write(&OWNER, &[&w], &runner(&r, "again"));
+    let after_both = s.write(&r, &[&z, &after_y], &on("ended", &a, "why stopped\n"));
+
+    let set = |of: &[&String]| of.iter().map(|x| x.to_string()).collect::<BTreeSet<String>>();
+    let want = BTreeMap::from([
+        (fleet.clone(), set(&[])),
+        (add.clone(), set(&[&fleet])),
+        (a.clone(), set(&[&add])),
+        (one.clone(), set(&[&a])),
+        (two.clone(), set(&[&a])),
+        (after_y.clone(), set(&[&one])),
+        (after_z, set(&[&one, &two])),
+        (after_w, set(&[&fleet])),
+        (after_both, set(&[&one, &two, &after_y])),
+    ]);
+    let (.., wrote) = s.read_with(None).await;
+    assert!(wrote.iter().all(|a| a.graph == want), "{wrote:#?}\nwant {want:#?}");
+    // three nodes: the same, each in a ntwk of its own
+    assert_eq!(wrote.iter().map(|a| &a.producer).collect::<BTreeSet<_>>().len(), 3);
+    assert!(wrote[0].ids.is_disjoint(&wrote[1].ids) && wrote[1].ids.is_disjoint(&wrote[2].ids));
+
+    // and one node writes the same events, in whatever order it had these
+    let (.., wrote) = s.read_with(Some(("ntwk-node-one", &"07".repeat(32)))).await;
+    assert!(wrote.iter().all(|a| a.graph == want && *a == wrote[0]), "{wrote:#?}");
+}
+
+/// Run an app on a copy of the first of a store's log, and wait for it to have this many events
+async fn again(from: &Path, keep: usize, want: usize) -> tempfile::TempDir {
+    let home = tempfile::tempdir().unwrap();
+    let node = home.path().join("node");
+    std::fs::create_dir_all(node.join("events")).unwrap();
+    std::fs::copy(from.join("node/key"), node.join("key")).unwrap();
+    for id in stored(from) {
+        std::fs::copy(from.join("node/events").join(&id), node.join("events").join(&id)).unwrap();
+    }
+    let log = std::fs::read_to_string(from.join("node/log")).unwrap();
+    std::fs::write(node.join("log"), log.lines().take(keep).map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+    let app = App::run(Options { home: home.path().into(), keys: from.join("keys"), sync: ntwk_syncer::free_address().unwrap(), runner: None, peers_dir: None, as_coordinator: false }).await.unwrap();
+    app.caught_up().await.unwrap();
+    // no more than that comes, either
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(stored(home.path()).len(), want);
+    home
+}
+
+/// Nothing in an output is of its own time: a store from before there was one gets it when an app starts, and
+/// gets the same one again, whatever's missing of it. Without its node's key it's a store still, and gets it
+/// once the key is back
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_store_gets_the_same_output_whenever_it_is_written() {
+    let r = Who(2);
+    let (mut s, fleet) = Store::new();
+    let add = s.write(&OWNER, &[&fleet], &runner(&r, "r"));
+    let a = s.write(&OWNER, &[&add], &agent("a", &r));
+    let mut last = a.clone();
+    // more than a node tells of at once
+    for n in 0..100 {
+        last = s.write(if n % 10 == 0 { &OWNER } else { &r }, &[&last], &on("activity", &a, &format!("is idle\nnote {n}\n")));
+    }
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir(home.path().join("node")).unwrap();
+    std::fs::write(home.path().join("node/key"), "ntwk-node-elsewhere\n").unwrap();
+    let app = s.run(home.path(), &(0..s.0.len()).collect::<Vec<_>>()).await;
+    app.caught_up().await.unwrap();
+    assert_eq!((app.agents().await.unwrap().len(), stored(home.path()).len()), (1, 103), "with no key: as ever, and no output");
+    app.stop(ntwk_event::hex_of_id(&a).unwrap()).await.unwrap();
+    drop(app);
+
+    std::fs::write(home.path().join("keys/ntwk-node-elsewhere.key"), "07".repeat(32)).unwrap();
+    // the vouch, the output's genesis, and an accept of all but the ten that weren't the owner's to say
+    let whole = 104 + 1 + 1 + 94;
+    let full = again(home.path(), 104, whole).await;
+    let first = accepts(full.path(), &fleet);
+    assert_eq!(first.graph.len(), 94);
+    std::os::unix::fs::symlink(home.path().join("keys"), full.path().join("keys")).unwrap();
+    for keep in [whole, 150] {
+        assert_eq!(accepts(again(full.path(), keep, whole).await.path(), &fleet), first);
+    }
 }

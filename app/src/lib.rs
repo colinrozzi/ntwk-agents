@@ -152,9 +152,10 @@ fn start_core() -> Result<String, String> {
     let (node, sync) = STATE.with(|st| (st.node.clone(), st.sync.clone()));
     let (runner, as_coordinator) = STATE.with(|st| (!st.runner_name.is_empty(), st.as_coordinator));
     let keys = match (runner, as_coordinator) {
-        (true, _) => "\"ntwk-me\", \"ntwk-runner\"",
-        (false, true) => "\"ntwk-me\", \"ntwk-coordinator\"",
-        (false, false) => "\"ntwk-me\"",
+        // its node's has a name only once the node has made it
+        (true, _) => "\"ntwk-me\", \"ntwk-node-*\", \"ntwk-runner\"",
+        (false, true) => "\"ntwk-me\", \"ntwk-node-*\", \"ntwk-coordinator\"",
+        (false, false) => "\"ntwk-me\", \"ntwk-node-*\"",
     };
     let id = spawn(CORE_MANIFEST.replace("{listen}", &sync).replace("{keys}", keys))?;
     STATE.with_mut(|st| st.core = id.clone());
