@@ -1,6 +1,7 @@
 // The fleet's rules: what its events say, which of them count, the order they're in, and who they
 // sync with. A package: the agent core links it with ntwk-sync (to which it gives ntwk:sync/app),
-// ntwk-causal (which hands it events after their parents) and ntwk-client (its node).
+// ntwk-causal (which hands it events after their parents), ntwk-client (its node) and ntwk-accepting
+// (which writes what they accept).
 //
 // The fleet is a ntwk: all of a person's runners and agents are events of it. These rules are a state
 // machine over that: they take the ntwk any signed event can arrive in, and accept the ones that count.
@@ -62,7 +63,7 @@
 // heads (what nothing accepted follows), so it descends from all its author has seen that counts; but an
 // add follows only the genesis, so that adding again is the same event.
 //
-// What's accepted is written, too, as a ntwk of this node's own (ntwk's docs/ACCEPTING.md): an event for
+// What's accepted is written, too, as a ntwk of this node's own (ntwk's accepting/README.md): an event for
 // each accepted one, that names it and follows the accepts of what that follows. So others can read what
 // counts without these rules. It's signed with the node's key, for which ntwk-me vouches. Every node writes
 // its own, the same but for that key, and none is synced: whoever has the fleet works it out.
@@ -245,9 +246,11 @@ imports {
         node-key: func() -> result<node-key, string>,
         vouch: func(person: string) -> result<list<u8>, string>,
     }
-    ntwk:client/accepting {
+    // ntwk-accepting's (../ntwk/accepting/package/accepting.pact)
+    ntwk:accepting/output {
         accept: func(input: string, rules: string, events: list<accepted>) -> result<string, string>,
-        output: func(input: string, rules: string) -> result<string, string>,
+        id: func(input: string, rules: string) -> result<string, string>,
+        accepted: func(input: string, rules: string) -> result<list<string>, string>,
     }
     ntwk:causal/delivery {
         take: func(ntwk: string, events: list<given>) -> list<place>,

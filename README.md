@@ -273,7 +273,7 @@ nix develop                                 # the shell build.sh runs in: Rust, 
 ```
 
 ntwk's and Theater's crates are git dependencies, pinned by the Cargo.locks. The wasms the core is
-composed with (ntwk-sync, ntwk-causal and ntwk-client), and the node and syncer that ntwk-host and ntwk-syncer embed, are packages
+composed with (ntwk-sync, ntwk-causal, ntwk-client and ntwk-accepting), and the node and syncer that ntwk-host and ntwk-syncer embed, are packages
 of ntwk's flake, pinned by flake.lock. So ntwk's revision is pinned twice, and has to be the same in
 both: `./build.sh` and `nix build` check that it is, and stop if not. To take the newest ntwk and
 Theater, in all of them together:
@@ -328,7 +328,7 @@ NTWK_LOCAL_WASMS=$(realpath ../ntwk/build) ./build.sh       # and the same for n
 ```text
 agents-app                 app/             granted in src/runtime.rs
   ├── ntwk-node            ntwk's node/manifest.toml
-  ├── agent-core           core/manifest.toml: agent-rules + ntwk-sync + ntwk-causal + ntwk-client
+  ├── agent-core           core/manifest.toml: agent-rules + ntwk-sync + ntwk-causal + ntwk-client + ntwk-accepting
   └── agent-runner         runner/manifest.toml (on a runner): tmux, test, git, rmdir, and
                                                ntwk-agents-podman if it may; nothing else
 ```
@@ -336,7 +336,7 @@ agents-app                 app/             granted in src/runtime.rs
 ```
 rules/   agent-rules, a package: the events, which count, what an agent is by them (src/agent.rs), the
          sync policy
-core/    the agent core's entry: composed with agent-rules, ntwk-sync, ntwk-causal and ntwk-client
+core/    the agent core's entry: composed with agent-rules, ntwk-sync, ntwk-causal, ntwk-client and ntwk-accepting
 runner/  the runner: reconciles the agents that name it with its tmux sessions, each tick
 app/     the root actor: the tree above, and restarts; it dies if it gives up on a child
 src/     the host: runtime.rs (the runtime and the root), lib.rs (App), main.rs (runner, terminal),
@@ -390,7 +390,7 @@ And these about an agent, each naming it (`agent <id>`):
   event names one that counts and follows the accepts of what that follows. It's signed with the node's key,
   for which you vouch, and isn't synced: every node writes the same, but for its key. Each start writes what's
   missing, so a store from before this gets it by itself. A node whose key isn't there works as ever, and writes
-  it once the key is back. [ntwk's docs/ACCEPTING.md](https://github.com/colinrozzi/ntwk/blob/main/docs/ACCEPTING.md)
+  it once the key is back. [ntwk's accepting/README.md](https://github.com/colinrozzi/ntwk/blob/main/accepting/README.md)
   has the format.
 
 ## Moving from the old format

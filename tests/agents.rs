@@ -3,6 +3,7 @@
 //! of the test's own, so they never touch your sessions; they run commands, not Claude.
 
 mod accepts;
+mod stalls;
 
 use std::path::Path;
 use std::time::Duration;
@@ -401,6 +402,22 @@ async fn an_ended_agents_build_output_goes_and_the_rest_of_its_workspace_stays()
     assert!(repo.join("target").exists());
 }
 
+/// The key of a runner of mine that this front end knows, and that has gone: an agent on it is just an event
+async fn gone_runner(front: &App, keys: &Path, socket: &str) -> String {
+    let away = tempfile::tempdir().unwrap();
+    std::fs::copy(keys.join("ntwk-me.key"), away.path().join("ntwk-me.key")).unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let gone = App::run(opts(elsewhere.path(), away.path(), Some(RunnerOptions { name: "gone".into(), socket: Some(socket.to_string()), ..RunnerOptions::default() }))).await.unwrap();
+    gone.add_peer(front.listen()).await.unwrap();
+    for _ in 0..150 {
+        if let Some(r) = front.runners().await.unwrap().into_iter().find(|r| r.name == "gone") {
+            return r.key;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the other runner never showed up");
+}
+
 /// A front end that has nothing yet has all there is once it's caught up, also when that's more than a
 /// node tells of at once
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -408,22 +425,7 @@ async fn a_new_front_end_that_caught_up_has_the_whole_fleet() {
     let keys = tempfile::tempdir().unwrap();
     let p = pair(keys.path(), "whole").await;
     let dir = tempfile::tempdir().unwrap();
-    // on a runner that's never up, so each is just an event
-    let away = tempfile::tempdir().unwrap();
-    std::fs::copy(keys.path().join("ntwk-me.key"), away.path().join("ntwk-me.key")).unwrap();
-    let elsewhere = tempfile::tempdir().unwrap();
-    let gone = App::run(opts(elsewhere.path(), away.path(), Some(RunnerOptions { name: "gone".into(), socket: Some(p.socket.clone()), ..RunnerOptions::default() }))).await.unwrap();
-    gone.add_peer(p.front.listen()).await.unwrap();
-    let mut key = None;
-    for _ in 0..150 {
-        key = p.front.runners().await.unwrap().into_iter().find(|r| r.name == "gone").map(|r| r.key);
-        if key.is_some() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    drop(gone);
-    let key = key.expect("the other runner");
+    let key = gone_runner(&p.front, keys.path(), &p.socket).await;
     for n in 0..150 {
         p.front.start(&format!("a{n}"), &key, "command", &dir.path().to_string_lossy(), "true").await.unwrap();
     }
@@ -436,5 +438,39 @@ async fn a_new_front_end_that_caught_up_has_the_whole_fleet() {
             assert!(connected.elapsed() < Duration::from_secs(10), "it never connected");
         }
         assert_eq!(new.agents().await.unwrap().len(), 150, "after {:?}", connected.elapsed());
+    }
+}
+
+/// A node of mine that stops reading holds up no other of mine: another connects, gets everything, and is
+/// heard. One whose ntwk is older is dropped first, which takes a little longer
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_that_stops_reading_holds_up_no_other() {
+    for before in [false, true] {
+        let (keys, homes) = (tempfile::tempdir().unwrap(), (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()));
+        let k = App::run(opts(homes.0.path(), keys.path(), None)).await.unwrap();
+        let b = App::run(opts(homes.1.path(), keys.path(), None)).await.unwrap();
+        let gone = gone_runner(&k, keys.path(), &format!("ntwk-agents-test-{}-stops", std::process::id())).await;
+        // with more to say to them, in all, than the sockets hold
+        let mut last = String::new();
+        for n in 0..7 {
+            last = k.start(&format!("a{n}"), &gone, "command", "/", &"x".repeat(900 << 10)).await.unwrap();
+        }
+        let _stopped = stalls::stops_reading(keys.path(), k.listen(), before).await;
+        b.add_peer(k.listen()).await.unwrap();
+        for _ in 0..600 {
+            if b.agents().await.unwrap().len() == 7 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(b.agents().await.unwrap().len(), 7);
+        b.stop(&last).await.unwrap();
+        for _ in 0..600 {
+            if k.agents().await.unwrap() == b.agents().await.unwrap() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(k.agents().await.unwrap(), b.agents().await.unwrap());
     }
 }

@@ -47,7 +47,7 @@ judged once, by the events it descends from.
 ## Every node writes what the rules accept
 
 The rules are a state machine from the fleet to an accepting ntwk, whose events mirror the graph of the ones they
-accept (ntwk's PRINCIPLES.md and docs/ACCEPTING.md). Every node that runs the rules writes one, signed with its own
+accept (ntwk's PRINCIPLES.md and accepting/README.md). Every node that runs the rules writes one, signed with its own
 key: the runner's, the terminal's and each command's.
 
 **Why:** the fleet viewer and the ntwk explorer can then read what counts without running the rules. The rules are

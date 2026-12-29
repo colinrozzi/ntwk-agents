@@ -37,6 +37,8 @@ fn tcp_listen(address: String) -> Result<String, String>;
 fn tcp_activate(conn: String) -> Result<(), String>;
 #[import(module = "theater:simple/tcp", name = "set-active")]
 fn tcp_set_active(conn: String, mode: String) -> Result<(), String>;
+#[import(module = "theater:simple/tcp", name = "set-write-timeout")]
+fn tcp_set_write_timeout(ms: u64) -> Result<(), String>;
 #[import(module = "theater:simple/tcp", name = "send")]
 fn tcp_send(conn: String, data: Vec<u8>) -> Result<u64, String>;
 #[import(module = "theater:simple/tcp", name = "close")]
@@ -98,6 +100,11 @@ fn sync_receive(conn: String, data: Vec<u8>) -> Value;
 fn sync_stored(events: Value) -> Value;
 #[import(module = "ntwk:sync/protocol", name = "peers")]
 fn sync_peers() -> Value;
+
+/// How long a send may take. The protocol sends a peer only what it says it takes, which the sockets
+/// hold, so only one that doesn't say (its ntwk is older) and isn't reading gets here: while it does,
+/// every other peer waits, so it's soon dropped. Well under the 30 s a caller of this actor waits
+const SEND_MS: u64 = 10_000;
 
 struct Peer {
     address: String,
@@ -190,20 +197,29 @@ fn ready() -> Result<(), String> {
 
 // ── the protocol, on TCP ────────────────────────────────────────────────────
 
+/// Send on a connection; one it fails on is dropped, as part of a frame may have gone, so nothing can
+/// follow it
+fn send(conn: &str, data: Vec<u8>) {
+    if let Err(e) = tcp_send(conn.to_string(), data) {
+        drop_conn(conn, &format!("send: {}", e));
+    }
+}
+
+fn drop_conn(conn: &str, why: &str) {
+    log(format!("agent-core: dropping {}: {}", conn, why));
+    let _ = tcp_close(conn.to_string());
+    sync_closed(conn.to_string());
+    forget(conn);
+}
+
 fn act(out: Value) {
-    for send in items(field(&out, "send")) {
-        let conn = text(field(send, "conn"));
-        let data: Vec<u8> = items(field(send, "data")).iter().filter_map(|x| if let Value::U8(b) = x { Some(*b) } else { None }).collect();
-        if let Err(e) = tcp_send(conn.clone(), data) {
-            log(format!("agent-core: send on {}: {}", conn, e));
-        }
+    for m in items(field(&out, "send")) {
+        let conn = text(field(m, "conn"));
+        let data: Vec<u8> = items(field(m, "data")).iter().filter_map(|x| if let Value::U8(b) = x { Some(*b) } else { None }).collect();
+        send(&conn, data);
     }
     for close in items(field(&out, "close")) {
-        let conn = text(field(close, "conn"));
-        log(format!("agent-core: dropping {}: {}", conn, text(field(close, "why"))));
-        let _ = tcp_close(conn.clone());
-        sync_closed(conn.clone());
-        forget(&conn);
+        drop_conn(&text(field(close, "conn")), &text(field(close, "why")));
     }
 }
 
@@ -362,7 +378,7 @@ fn in_step() -> Value {
             });
             if ask {
                 let ask = format!("range {} {} {} 0", fleet, fleet, "0".repeat(64));
-                let _ = tcp_send(conn, format!("{}\n{}", ask.len(), ask).into_bytes());
+                send(&conn, format!("{}\n{}", ask.len(), ask).into_bytes());
             }
         }
         Value::Record {
@@ -385,6 +401,7 @@ fn setup(node: String, listen: String) -> Value {
         STATE.set(State { peers: Vec::new(), rounds: BTreeMap::new() });
         register()?;
         let me = rules_setup(node, self_id())?;
+        tcp_set_write_timeout(SEND_MS)?;
         tcp_listen(listen.clone()).map_err(|e| format!("listening on {}: {}", listen, e))?;
         log(format!("agent-core: {} syncing on {}", &me[..8], listen));
         Ok(me)
