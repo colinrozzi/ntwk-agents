@@ -1,5 +1,5 @@
 // The agent core: one actor, this entry composed with agent-rules (the fleet), ntwk-sync (the
-// protocol), ntwk-causal (the order) and ntwk-client (the node). The entry owns the actor's surface: the interface front
+// protocol), ntwk-causal (the order), ntwk-client (the node) and ntwk-accepting. The entry owns the actor's surface: the interface front
 // ends and the runner call (ntwk:agents/core), the one its host calls (ntwk:agents/peers), and
 // Theater's callbacks for its sync connections and its node's watch.
 
@@ -131,6 +131,7 @@ imports {
         activate: func(connection-id: string) -> result<_, string>,
         set-active: func(connection-id: string, mode: string) -> result<_, string>,
         send: func(connection-id: string, data: list<u8>) -> result<u64, string>,
+        set-write-timeout: func(timeout-ms: u64) -> result<_, string>,
         close: func(connection-id: string) -> result<_, string>,
     }
     theater:simple/message-server-host {

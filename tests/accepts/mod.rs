@@ -1,10 +1,11 @@
-//! What a node's accepting ntwks say (ntwk's docs/ACCEPTING.md), read from its store as any reader could:
+//! What a node's accepting ntwks say (ntwk's accepting/README.md), read from its store as any reader could:
 //! with no word from the app.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use ntwk_event::{accepted, accepting_of, id_of, parse, vouched};
+use ntwk_accepting::{accepted, accepting_of};
+use ntwk_event::{id_of, parse, vouched};
 
 /// The accepting ntwk of a fleet
 #[derive(Debug, Clone, PartialEq)]

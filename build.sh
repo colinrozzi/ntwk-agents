@@ -22,6 +22,6 @@ for d in rules core runner app; do
     (cd $d && cargo build -q --release --target wasm32-unknown-unknown)
 done
 mkdir -p build
-ntwk-compose -o build/agent-core.wasm core/target/$out/agent_core.wasm rules/target/$out/agent_rules.wasm "$NTWK_WASMS/ntwk-sync.wasm" "$NTWK_WASMS/ntwk-causal.wasm" "$NTWK_WASMS/ntwk-client.wasm"
+ntwk-compose -o build/agent-core.wasm core/target/$out/agent_core.wasm rules/target/$out/agent_rules.wasm "$NTWK_WASMS/ntwk-sync.wasm" "$NTWK_WASMS/ntwk-causal.wasm" "$NTWK_WASMS/ntwk-client.wasm" "$NTWK_WASMS/ntwk-accepting.wasm"
 cargo build -q --release
 echo "built target/release/ntwk-agents"
