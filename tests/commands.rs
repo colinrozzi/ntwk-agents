@@ -201,7 +201,10 @@ async fn failures_say_why_and_exit_so() {
         let o = w.cmd(args).await;
         assert_eq!(o.status.code(), Some(1), "{args:?}: {o:?}");
     }
-    assert_eq!(w.cmd(&["run", "x"]).await.status.code(), Some(2));
+    let o = w.cmd(&["run", "x"]).await;
+    assert_eq!(o.status.code(), Some(2));
+    // what was wrong, and how that command is used, not all of them
+    assert!(err(&o).starts_with("ntwk-agents: run: no <dir> after the name x\nusage:\n  ntwk-agents run [") && !err(&o).contains("migrate"), "{o:?}");
 
     // two of a name: neither is stopped on a guess
     let a = w.ok(&["run", "twin", &w.work(), "sleep 300"]).await;

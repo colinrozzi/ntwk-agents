@@ -16,6 +16,9 @@ use crate::{attach, describe, home, named, pick_runner, repos_and_base, spares, 
 
 pub const COMMANDS: [&str; 8] = ["runners", "ls", "start", "run", "work", "resume", "stop", "clean"];
 
+/// Where `work` works, as the usage has it
+const REPOS: &str = "<repo>[,<repo>...][@<base>]";
+
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Asked wrongly, and timed out (as timeout(1) says it)
@@ -53,7 +56,11 @@ fn parse(command: &str, args: &[&str]) -> Result<Args, String> {
             options &= !(starts && a.words.len() > 2);
             continue;
         }
-        let mut value = || it.next().map(|v| v.to_string()).ok_or(format!("{arg} wants a value"));
+        let mut value = || match it.next() {
+            Some(v) if v.starts_with("--") => Err(format!("{arg} wants a value, not the option {v}")),
+            Some(v) => Ok(v.to_string()),
+            None => Err(format!("{arg} wants a value")),
+        };
         match arg {
             "--" => options = false,
             "--json" if matches!(command, "runners" | "ls") => a.json = true,
@@ -73,22 +80,16 @@ fn parse(command: &str, args: &[&str]) -> Result<Args, String> {
         }
     }
     let n = a.words.len();
-    let right = match command {
-        "runners" | "ls" => n == 0,
-        "start" | "work" => n >= 2,
-        "run" => n >= 3,
-        "stop" | "resume" => n == 1,
-        _ => n == 1 || (n == 2 && a.words[1] == "force"),
-    };
-    if !right {
-        return Err(format!("{command}: wrong arguments"));
+    if let Some(wrong) = wrong_words(command, &a.words) {
+        return Err(format!("{command}: {wrong}"));
     }
     if !a.reads.is_empty() && !a.container {
         return Err("--read is for an agent in a container (--container): elsewhere it can read what you can".to_string());
     }
     match command {
-        "work" => drop(repos_and_base(&a.words[1])?),
-        "start" | "run" => drop(there(&a.words[1])?),
+        // with what each word was taken for: one too many before these makes the name the place
+        "work" => drop(repos_and_base(&a.words[1]).map_err(|e| format!("work: with the name {}, {REPOS} is {}: {e}", a.words[0], a.words[1]))?),
+        "start" | "run" => drop(there(&a.words[1]).map_err(|e| format!("{command}: with the name {}, <dir> is {}: {e}", a.words[0], a.words[1]))?),
         _ => {}
     }
     // the runner splits a command on spaces, with no shell: say so rather than run something else
@@ -98,11 +99,33 @@ fn parse(command: &str, args: &[&str]) -> Result<Args, String> {
     Ok(a)
 }
 
+/// What's wrong with how many words a command was given, or which
+fn wrong_words(command: &str, words: &[String]) -> Option<String> {
+    let place = if command == "work" { REPOS } else { "<dir>" };
+    match (command, words) {
+        ("runners" | "ls", []) => None,
+        ("runners" | "ls", _) => Some(format!("it takes no words, and not {}", words.join(" "))),
+        (_, []) => Some("no <name>".to_string()),
+        ("start" | "run" | "work", [name]) => Some(format!("no {place} after the name {name}")),
+        ("run", [name, dir]) => Some(format!("no <command...> after {name} {dir}")),
+        ("start" | "run" | "work", _) | (_, [_]) => None,
+        ("clean", [_, force]) if force == "force" => None,
+        ("clean", [_, rest @ ..]) => Some(format!("after the name, only force, not {}", rest.join(" "))),
+        (_, [_, rest @ ..]) => Some(format!("only <name>, and not {}", rest.join(" "))),
+    }
+}
+
+/// How a command is used: its own lines of the usage
+fn usage(command: &str) -> String {
+    let own: Vec<String> = USAGE.lines().map(str::trim).filter(|l| l.split(' ').next() == Some(command)).map(|l| format!("  ntwk-agents {l}")).collect();
+    format!("usage:\n{}\noptions go before the name, in any order; `ntwk-agents help` lists them", own.join("\n"))
+}
+
 pub async fn main(command: &str, args: &[&str]) -> ExitCode {
     let args = match parse(command, args) {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("ntwk-agents: {e}\n{USAGE}");
+            eprintln!("ntwk-agents: {e}\n{}", usage(command));
             return ExitCode::from(MISUSED);
         }
     };
@@ -355,6 +378,48 @@ mod tests {
             let all = [vec!["--as", "coordinator"], args.clone()].concat();
             let a = parse(command, &all).unwrap();
             assert_eq!((a.as_coordinator, words(&a)), (true, args), "{command}");
+        }
+    }
+
+    #[test]
+    fn options_go_before_the_name_in_any_order() {
+        let options = [&["--container"][..], &["--read", "/data"], &["--ticket", "t-3f9a2c"], &["--runner", "r"], &["--timeout", "5"], &["--as", "coordinator"]];
+        // each order: the last of `left` put at each place of the orders of the others
+        fn orders<'a>(left: &[&'a [&'a str]]) -> Vec<Vec<&'a [&'a str]>> {
+            let Some((last, others)) = left.split_last() else { return vec![Vec::new()] };
+            orders(others).iter().flat_map(|o| (0..=o.len()).map(|at| { let mut o = o.clone(); o.insert(at, *last); o })).collect()
+        }
+        let all = orders(&options);
+        assert_eq!(all.len(), 720);
+        for o in all {
+            let args = [o.concat(), vec!["x", "~/r@main", "mind", "--read", "it"]].concat();
+            let a = parse("work", &args).unwrap_or_else(|e| panic!("{args:?}: {e}"));
+            assert_eq!((a.container, a.reads.join(" ").as_str(), a.ticket.as_deref(), a.runner.as_deref(), a.timeout, a.as_coordinator), (true, "/data", Some("t-3f9a2c"), Some("r"), Duration::from_secs(5), true), "{args:?}");
+            assert_eq!(words(&a), ["x", "~/r@main", "mind", "--read", "it"], "{args:?}");
+        }
+    }
+
+    #[test]
+    fn what_is_wrong_is_said() {
+        for (command, args, says) in [
+            ("work", vec!["--container", "--read", "/data", "--runner", "r"], "work: no <name>"),
+            ("work", vec!["--container", "--read", "/data", "x"], "work: no <repo>[,<repo>...][@<base>] after the name x"),
+            ("start", vec!["x"], "start: no <dir> after the name x"),
+            ("run", vec!["x", "/w"], "run: no <command...> after x /w"),
+            ("stop", vec![], "stop: no <name>"),
+            ("stop", vec!["x", "y", "z"], "stop: only <name>, and not y z"),
+            ("ls", vec!["x"], "ls: it takes no words, and not x"),
+            ("clean", vec!["x", "farce"], "clean: after the name, only force, not farce"),
+            // an option in the place of another's value: that one's is what's missing
+            ("work", vec!["--container", "--read", "--ticket", "t-3f9a2c", "x", "~/r"], "--read wants a value, not the option --ticket"),
+            ("work", vec!["--runner", "--timeout", "5", "x", "~/r"], "--runner wants a value, not the option --timeout"),
+            ("stop", vec!["x", "--timeout"], "--timeout wants a value"),
+            // two folders for one --read: the second is the name, so the name is the repo
+            ("work", vec!["--container", "--read", "/a", "/b", "--runner", "r", "x", "~/r"], "work: with the name /b, <repo>[,<repo>...][@<base>] is x: x is a relative path"),
+            ("start", vec!["x", "w"], "start: with the name x, <dir> is w: w is a relative path"),
+        ] {
+            let e = parse(command, &args).unwrap_err();
+            assert!(e.starts_with(says), "{command} {args:?}: {e}");
         }
     }
 
