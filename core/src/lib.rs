@@ -85,6 +85,9 @@ fn rules_noted(message: Vec<u8>) -> Value;
 #[import(module = "ntwk:agents/rules", name = "heard")]
 fn rules_heard() -> Value;
 
+#[import(module = "ntwk:agents/rules", name = "has-read")]
+fn rules_has_read() -> Result<bool, String>;
+
 #[import(module = "ntwk:sync/protocol", name = "open")]
 fn sync_open(conn: String, initiator: bool) -> Value;
 #[import(module = "ntwk:sync/protocol", name = "closed")]
@@ -261,6 +264,11 @@ fn agents() -> Value {
         Ok(()) => listed(rules_agents(), "agent"),
         Err(e) => listed_err(e, "agent"),
     }
+}
+
+#[export(name = "ntwk:agents/core.has-read")]
+fn has_read() -> Value {
+    answer(ready().and_then(|_| rules_has_read()).map(Value::Bool), ValueType::Bool)
 }
 
 #[export(name = "ntwk:agents/core.runners")]
