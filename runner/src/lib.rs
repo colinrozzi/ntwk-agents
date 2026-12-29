@@ -732,6 +732,11 @@ fn crash(a: &Value, id: &str, why: &str) {
 }
 
 fn reconcile() -> Result<(), String> {
+    // at a start, the core has a part of what its node holds: agents it doesn't know of yet, whose
+    // containers would be removed, and ones that ended, which would be started again
+    if !matches!(call("has-read", vec![])?, Value::Bool(true)) {
+        return Ok(());
+    }
     let (me, agents) = (STATE.with(|st| st.key.clone()), call("agents", vec![])?);
     let mine: Vec<&Value> = items(&agents).iter().filter(|a| text(field(a, "runner")) == me).collect();
     reap(&mine);

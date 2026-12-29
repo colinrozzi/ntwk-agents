@@ -85,6 +85,19 @@ keeper.
 
 *Decided 2026-12-26 (ticket t-95dba1936e92).*
 
+## A runner acts on all it knows, or not at all
+
+A runner that starts does nothing about its agents until its core has read everything its node holds.
+
+**Why:** the node tells of its history in pages, so for a second or so after a start the fleet is a part of itself: an
+agent isn't there yet, or hasn't ended yet. On 2026-12-28 a restart of keeper removed a working agent's container, as
+none of the agents known so far had it.
+
+**So:** what follows from something *not* being there (removing what no agent has, starting what isn't running) asks the
+core's `has-read` first. A time to wait isn't an answer: a history gets longer.
+
+*Decided in building, ticket t-9d5422336d67.*
+
 ## The runner owns a container's whole life
 
 It makes an agent's container, and it removes it.

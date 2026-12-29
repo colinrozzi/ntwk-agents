@@ -121,6 +121,15 @@ impl World {
         World { app, key, _server: Server(dir.path().join("tmux")), dir }
     }
 
+    /// The same runner (its key, its events), started afresh
+    async fn again(&self) -> App {
+        let dir = self.dir.path();
+        let home = dir.join("runner2");
+        copy(&dir.join("runner/node"), &home.join("node"));
+        let options = RunnerOptions { name: "test".into(), socket: Some(dir.join("tmux").to_string_lossy().into_owned()), workspaces: None, containers: true, github_token: None };
+        App::run(Options { home, keys: dir.join("keys"), sync: ntwk_syncer::free_address().unwrap(), runner: Some(options), peers_dir: None, as_coordinator: false }).await.unwrap()
+    }
+
     fn work(&self) -> PathBuf {
         self.dir.path().join("work")
     }
@@ -294,21 +303,53 @@ async fn a_runner_that_comes_back_keeps_its_agents_containers_and_removes_the_re
     let (left, others) = (home().join("podman/ntwk-left-123456"), home().join("podman/ntwk-another-123456"));
     std::fs::write(&left, &w.key).unwrap();
     std::fs::write(&others, "another runner's key").unwrap();
-    let dir = w.dir.path().to_path_buf();
-    let home2 = dir.join("runner2");
-    copy(&dir.join("runner/node"), &home2.join("node"));
-    // the same runner (its key, its events), started afresh
-    let options = RunnerOptions { name: "test".into(), socket: Some(dir.join("tmux").to_string_lossy().into_owned()), workspaces: None, containers: true, github_token: None };
-    let again = App::run(Options { home: home2, keys: dir.join("keys"), sync: ntwk_syncer::free_address().unwrap(), runner: Some(options), peers_dir: None, as_coordinator: false }).await.unwrap();
-    for _ in 0..100 {
+    let again = w.again().await;
+    until_gone(&left).await;
+    assert!(others.exists() && container(&a).exists(), "another runner's, and a running agent's");
+    drop(again);
+}
+
+/// Enough cleans, each an event, for several of the pages of 64 a node tells its history in
+const LONG: u32 = 300;
+
+/// The runner's first tick comes before it's been told the last of a long history: what it knows of
+/// by then isn't all its agents
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_runner_with_a_long_history_comes_back_to_all_its_agents() {
+    let w = World::new().await;
+    let past = w.app.start_agent(&w.agent("past")).await.unwrap();
+    w.until_is(&past, "running").await;
+    w.app.stop(&past).await.unwrap();
+    w.until_is(&past, "ended").await;
+    // (two asked for before the core has seen the first are one event)
+    while w.app.agents().await.unwrap()[0].cleans < LONG {
+        w.app.clean(&past, false).await.unwrap();
+    }
+    // the last its node was told of: it's in none of the first pages
+    let id = w.app.start_agent(&w.agent("latest")).await.unwrap();
+    let a = w.until_is(&id, "running").await;
+    let left = home().join("podman/ntwk-over-123456");
+    std::fs::write(&left, &w.key).unwrap();
+
+    let again = w.again().await;
+    until_gone(&left).await;
+    assert!(container(&a).exists(), "a running agent's container was removed");
+    // and it still is after a few ticks more
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let now = again.agents().await.unwrap().into_iter().find(|a| a.id == id).unwrap();
+    assert_eq!((now.status.as_str(), now.crashes), ("running", 0), "{now:?}");
+    assert!(container(&a).exists());
+}
+
+/// Wait for a container that no agent has to be removed: the runner has begun
+async fn until_gone(left: &Path) {
+    for _ in 0..300 {
         if !left.exists() {
-            break;
+            return;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(!left.exists(), "no agent has it");
-    assert!(others.exists() && container(&a).exists(), "another runner's, and a running agent's");
-    drop(again);
+    panic!("no agent has {}, and it's still there", left.display());
 }
 
 fn copy(from: &Path, to: &Path) {

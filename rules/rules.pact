@@ -228,6 +228,9 @@ imports {
     theater:simple/random {
         random-u64: func() -> u64,
     }
+    theater:simple/rpc {
+        call: func(actor-id: string, function: string, params: value, options: value) -> value,
+    }
     ntwk:client/node {
         use: func(node: string) -> result<_, string>,
         key: func(name: string) -> result<string, string>,
@@ -288,6 +291,9 @@ exports {
     ntwk:agents/rules.resumed: func(agent: string) -> result<string, string>,
     ntwk:agents/rules.cleaned: func(agent: string, why: string) -> result<string, string>,
     // a watch notification arrived: answers the new events, for ntwk-sync to push
+    // whether every event of the fleet that the node held at setup has been noted. It tells of them some at
+    // a time, so until then the agents are only those of a part of what's known here
+    ntwk:agents/rules.has-read: func() -> result<bool, string>,
     ntwk:agents/rules.noted: func(message: list<u8>) -> list<stored-event>,
     ntwk:agents/rules.heard: func() -> heard,
 

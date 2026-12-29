@@ -158,6 +158,8 @@ with the folders it may read. You attach to it, and it says what it's doing, as 
 - **If it's killed** (or its container is, or the machine restarts) it's `crashed`, and the first time its runner
   resumes it by itself: a new container, the same conversation, and a message saying what happened. A second
   time it waits for you: `resume` or `stop` it. That's for Claude Code: a command that's killed has ended.
+- **Restarting the runner**, or a keeper that runs it, leaves it running, as it does agents in tmux: the runner comes back to
+  it. Under systemd that takes `KillMode=process` in the runner's unit, for tmux; podman's containers are in scopes of their own.
 - **Its container** goes when it ends. Its own folder, `~/.local/share/ntwk-agents/containers/<session>` (its home
   and `/tmp`), goes with `clean`, which it needs even if it had no workspace.
 

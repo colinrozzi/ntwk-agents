@@ -157,6 +157,7 @@ imports {
         cleaned: func(agent: string, why: string) -> result<string, string>,
         noted: func(message: list<u8>) -> list<stored-event>,
         heard: func() -> heard,
+        has-read: func() -> result<bool, string>,
     }
     ntwk:sync/protocol {
         open: func(conn: string, initiator: bool) -> out,
@@ -184,6 +185,8 @@ exports {
     // go on with a crashed agent
     ntwk:agents/core.resume: func(agent: string) -> result<string, string>,
     ntwk:agents/core.clean: func(agent: string, force: bool) -> result<string, string>,
+    // whether the agents are what this node's whole store makes of them: at a start it takes a while to read
+    ntwk:agents/core.has-read: func() -> result<bool, string>,
     // for a runner (whose app holds the key ntwk-runner)
     ntwk:agents/core.announce: func(name: string) -> result<string, string>,
     ntwk:agents/core.running: func(agent: string, session: string, workspace: string, branch: string, socket: string) -> result<string, string>,

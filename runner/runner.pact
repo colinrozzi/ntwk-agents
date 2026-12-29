@@ -18,7 +18,9 @@
 //               changes, or commits on no other branch and no remote) and it wasn't forced
 // An agent in a container has its container removed when it ends (or crashes), its folder when it's
 // cleaned; and any container of this runner's that none of its agents has is removed too.
-// So a runner started again picks up where the last one was. A `~/` in an agent's paths is the
+// So a runner started again picks up where the last one was. Its first round waits until the core
+// has read all its node holds (has-read): the node tells of that some at a time, and what no agent has, or
+// what is still to be started, can't be told from a part. A `~/` in an agent's paths is the
 // runner's own home.
 //
 // Its sessions are on a tmux socket it names itself, never what its environment makes tmux's own:

@@ -38,6 +38,9 @@ fn key_sign(name: String, data: Vec<u8>) -> Result<String, String>;
 #[import(module = "theater:simple/random", name = "random-u64")]
 fn random_u64() -> u64;
 
+#[import(module = "theater:simple/rpc", name = "call")]
+fn rpc_call(actor_id: String, function: String, params: Value, options: Value) -> Value;
+
 #[import(module = "ntwk:client/node", name = "use")]
 fn node_use(node: String) -> Result<(), String>;
 #[import(module = "ntwk:client/node", name = "key")]
@@ -240,6 +243,11 @@ struct State {
     fleet: Fleet,
     /// this node has its key, to sign what counts with
     produces: bool,
+    node: String,
+    /// where the node's log ended at setup: none once all of the fleet up to there has been noted
+    held: Option<u64>,
+    /// where in that log the last event noted is
+    noted: u64,
     /// events of a peer's the node took, and hasn't told of yet
     unseen: BTreeSet<String>,
     /// how many it took from peers, and how many times one said it has the genesis (see heard)
@@ -314,6 +322,24 @@ fn answer(r: Result<Value, String>, ok_type: ValueType) -> Value {
 
 fn string(r: Result<String, String>) -> Value {
     answer(r.map(Value::String), ValueType::String)
+}
+
+/// Ask the node what ntwk-client doesn't
+fn ask_node(f: &str, args: Vec<Value>) -> Result<Value, String> {
+    let node = STATE.with(|st| st.node.clone());
+    let opts = Value::Option { inner_type: ValueType::U64, value: None };
+    match rpc_call(node, format!("ntwk:core/ntwk-node.{}", f), Value::Tuple(args), opts) {
+        Value::Result { value: Ok(v), .. } => Ok(*v),
+        other => Err(format!("{}: {:?}", f, other)),
+    }
+}
+
+/// A position in the node's log
+fn position(v: &Value) -> Result<u64, String> {
+    match v {
+        Value::U64(p) => Ok(*p),
+        other => Err(format!("not a position: {:?}", other)),
+    }
 }
 
 /// An id as the node and bodies have it
@@ -472,7 +498,7 @@ fn write_on(agent: &str, kind: &str, rest: String) -> Result<String, String> {
 #[export(name = "ntwk:agents/rules.setup")]
 fn setup(node: String, watcher: String) -> Value {
     string((|| {
-        node_use(node)?;
+        node_use(node.clone())?;
         let me = bare(&node_key(KEY.to_string())?).to_string();
         let id = publish(KEY, None, Vec::new(), GENESIS.to_string())?;
         let fleet = Fleet { id: id.clone(), owner: me.clone(), ids: BTreeSet::new(), events: BTreeMap::new(), heads: BTreeSet::new(), runners: BTreeSet::new(), agents: BTreeMap::new() };
@@ -485,11 +511,13 @@ fn setup(node: String, watcher: String) -> Value {
                 false
             }
         };
-        STATE.set(State { me: me.clone(), coordinator: None, runner: String::new(), fleet, produces, unseen: BTreeSet::new(), admitted: 0, answers: 0 });
+        STATE.set(State { me: me.clone(), coordinator: None, runner: String::new(), fleet, produces, node, held: Some(0), noted: 0, unseen: BTreeSet::new(), admitted: 0, answers: 0 });
         // every event of the fleet from the first, and the ones still to come
         let fleet = Value::Option { inner_type: ValueType::List(Box::new(ValueType::String)), value: Some(Box::new(strings(&[id_of(&id)]))) };
         let since = Value::Option { inner_type: ValueType::U64, value: Some(Box::new(Value::U64(0))) };
         node_watch(watcher, fleet, since)?;
+        let held = position(&ask_node("head", Vec::new())?)?;
+        STATE.with_mut(|st| st.held = Some(held));
         Ok(me)
     })())
 }
@@ -734,7 +762,14 @@ fn noted(msg: Vec<u8>) -> Value {
     if ids.is_empty() {
         return none();
     }
-    let Ok(got) = ok(node_events(ids)) else { return none() };
+    let last = items(field(&n, "stored").unwrap_or(&Value::Bool(false))).last().and_then(|e| position(field(e, "pos")?).ok());
+    let got = match ok(node_events(ids)) {
+        Ok(got) => got,
+        Err(e) => {
+            log(format!("agent-rules: reading what the node told of: {}", e));
+            return none();
+        }
+    };
     let events: Vec<Ev> = items(&got).iter().map(read).collect();
     let fleet = fleet_id();
     let new = causal_take(fleet.clone(), list("given", events.iter().map(|e| given(e, &fleet)).collect()));
@@ -745,6 +780,7 @@ fn noted(msg: Vec<u8>) -> Value {
             st.fleet.ids.insert(e.id.clone());
             st.fleet.events.entry(e.id.clone()).or_insert(e);
         }
+        st.noted = last.unwrap_or(st.noted);
         let mut accepts = Vec::new();
         for place in items(&new) {
             let id = text(field(place, "id"));
@@ -760,6 +796,28 @@ fn noted(msg: Vec<u8>) -> Value {
         }
     }
     list("stored-event", stored)
+}
+
+#[export(name = "ntwk:agents/rules.has-read")]
+fn has_read() -> Value {
+    let r = (|| {
+        set_up()?;
+        let (held, noted, fleet) = STATE.with(|st| (st.held, st.noted, st.fleet.id.clone()));
+        let Some(held) = held else { return Ok(true) };
+        // the next of the fleet's in the log, which has others' too: what the rules accept
+        let after = Value::Option { inner_type: ValueType::U64, value: Some(Box::new(Value::U64(noted))) };
+        let page = ask_node("list", vec![s(&id_of(&fleet)), after, Value::U32(1)])?;
+        let entries = field(&page, "entries").ok_or("list: no entries")?;
+        let read = match items(entries).first() {
+            Some(e) => position(field(e, "pos").ok_or("list: no position")?)? > held,
+            None => true,
+        };
+        if read {
+            STATE.with_mut(|st| st.held = None);
+        }
+        Ok(read)
+    })();
+    answer(r.map(Value::Bool), ValueType::Bool)
 }
 
 #[export(name = "ntwk:agents/rules.heard")]
