@@ -49,7 +49,7 @@ const USAGE: &str = "usage: ntwk-agents runner [--name <name>] [--workspaces <di
        with [--read <dir>], any number of times, it may read that folder too
        each with [--as coordinator]: signed by the agent that coordinates the others for you, with
        a key of its own; only whoever started an agent stops or cleans it
-       each with [--timeout <seconds>] (60). Options go before a prompt or command. <name> may
+       each with [--timeout <seconds>] (60). Options go before the name, in any order. <name> may
        also be an agent's session, or the start of its id. <dir> and <repo> are paths on the
        runner's machine: from / or, for its home, ~/. Exits 0 when done, 1 if it failed,
        2 if it was asked wrongly, 124 if it timed out";
@@ -93,8 +93,12 @@ async fn main() -> ExitCode {
         },
         ["migrate", rest @ ..] => migrate(rest).await,
         [command, rest @ ..] if oneshot::COMMANDS.contains(command) => return oneshot::main(command, rest).await,
-        _ => {
-            eprintln!("{USAGE}");
+        ["help" | "--help" | "-h", ..] => {
+            println!("{USAGE}");
+            Ok(())
+        }
+        [other, ..] => {
+            eprintln!("ntwk-agents: no command {other}\n{USAGE}");
             return ExitCode::FAILURE;
         }
     };
@@ -126,8 +130,11 @@ async fn runner(options: RunnerOptions) -> Result<(), String> {
 /// been a runner
 async fn migrate(args: &[&str]) -> Result<(), String> {
     let (dry, from): (Vec<&str>, Vec<&str>) = args.iter().partition(|a| **a == "--dry-run");
-    if from.is_empty() || from.iter().any(|f| f.starts_with('-')) {
-        return Err(USAGE.to_string());
+    if let Some(o) = from.iter().find(|f| f.starts_with('-')) {
+        return Err(format!("migrate has no option {o}\n{USAGE}"));
+    }
+    if from.is_empty() {
+        return Err(format!("migrate: no <old home>\n{USAGE}"));
     }
     let from: Vec<PathBuf> = from.iter().map(PathBuf::from).collect();
     let keys = Options::new("", String::new()).keys;
@@ -265,7 +272,8 @@ fn runner_args(args: &[&str]) -> Result<RunnerOptions, String> {
             ("--workspaces", Some(w)) => o.workspaces = Some(PathBuf::from(full(w)?)),
             ("--socket", Some(s)) => o.socket = Some(full(s)?),
             ("--github-token", Some(t)) => o.github_token = Some(PathBuf::from(full(t)?)),
-            _ => return Err(USAGE.to_string()),
+            (o @ ("--name" | "--workspaces" | "--socket" | "--github-token"), None) => return Err(format!("{o} wants a value\n{USAGE}")),
+            (o, _) => return Err(format!("runner has no option {o}\n{USAGE}")),
         }
     }
     Ok(o)

@@ -56,7 +56,8 @@ ntwk-agents clean flake [force]
 - `--timeout <seconds>` (60) bounds the whole command. Exit status: 0 done; 1 it failed (the agent
   ended with anything but `exited 0`, a workspace was kept, no such agent); 2 wrong arguments; 124
   timed out. The answer is on stdout, everything else on stderr.
-- Options go before a prompt or command, which is taken as it is (`--` ends them).
+- Options go before the name, in any order. What comes after the directory or repos, a prompt or command, is taken
+  as it is (`--` ends the options before that).
 - `--as coordinator`, on any of them, has the agent that coordinates the others for you sign, not you:
   see Who signs.
 - An agent goes by its name, its session (`fixer-1a2b3c`), or the start of its id. If more than one
