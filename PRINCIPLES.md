@@ -128,3 +128,16 @@ start. The internet is open for now, to be tightened later; `ntwk-me.key` is in 
 of its own.
 
 *Decided 2026-12-26 and 2026-12-27 (ticket t-95dba1936e92, Colin's answers 1, 3 and 4).*
+
+## Starting an agent in a folder is trusting it there
+
+An agent in a container has the folder it works in, and its repository, marked as trusted in its own
+`~/.claude.json`, whether or not you've opened that repository before.
+
+**Why:** Claude Code asks before anything else, and nobody is there to answer: on 2026-12-29 two agents sat at that question.
+Whoever starts an agent in a repository has already said it may work there, and the container limits what it reaches.
+
+**So:** only its own folder and repository are trusted, only in the agent's copy; the host's file is never written. An
+agent outside a container uses your own file, so there Claude Code still asks you, once for each repository.
+
+*Decided in building, ticket t-fcbe5ca2b524.*

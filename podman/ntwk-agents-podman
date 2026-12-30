@@ -153,16 +153,16 @@ mount /nix/var/nix/daemon-socket /nix/var/nix/daemon-socket ro
 # yours: Claude Code's folder, but for what's kept by process id
 mount "$HOME/.claude" "$HOME/.claude"
 for d in sessions daemon jobs; do mount "$state/claude/$d" "$HOME/.claude/$d"; done
-# and ~/.claude.json, a copy: yours without what other projects left in it, but for whether you
-# trust the folder it works in. It keeps its own after that
+# and ~/.claude.json, a copy: yours without what's of other projects. The folder it works in is
+# trusted, or Claude Code would ask that before anything else, with nobody there: starting an agent
+# in it is the answer. A worktree goes by its repository's main checkout, and no folder above a
+# repository counts for it. It keeps its own after that
 if [ ! -e "$state/home/.claude.json" ]; then
   git=$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || echo "$dir")
   if [ -e "$HOME/.claude.json" ]; then cat "$HOME/.claude.json"; else echo '{}'; fi |
     jq --arg dir "$dir" --arg repo "${git%/.git}" '
-      (.projects // {} | with_entries(
-        select(.value.hasTrustDialogAccepted and (.key as $at | [$dir, $repo] | any(. == $at or startswith($at + "/"))))
-        | .value = {hasTrustDialogAccepted: true})) as $trusted
-      | del(.githubRepoPaths) | .projects = $trusted' > "$state/home/.claude.json.new" || die "couldn't read ~/.claude.json"
+      del(.githubRepoPaths)
+      | .projects = ([$dir, $repo] | map({(.): {hasTrustDialogAccepted: true}}) | add)' > "$state/home/.claude.json.new" || die "couldn't read ~/.claude.json"
   mv "$state/home/.claude.json.new" "$state/home/.claude.json"
 fi
 

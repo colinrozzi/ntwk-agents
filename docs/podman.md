@@ -159,9 +159,12 @@ that isn't shared:
 | `~/.claude/sessions/`, `daemon/`, `jobs/` | the agent's own, mounted over the shared ones | kept by process id. In containers those are all small: the prototype's was `3.json`, so agents would overwrite each other's |
 | `~/.claude.json` | a copy, made at the start | see above |
 
-The copy is yours without other projects' entries. If you've trusted the agent's repository, the copy says so, and
-it starts without asking. What an agent changes there (a trust answer, an MCP server) stays with it. So
-trust a new repository once on the host. No container ever writes the host's file.
+The copy is yours without other projects' entries. The folder the agent works in is trusted in it, whether or not you've
+opened it before: Claude Code would ask that before anything else, and nobody is there. It's
+[the documented way](https://code.claude.com/docs/en/permissions#project-allow-rules-and-workspace-trust),
+`hasTrustDialogAccepted` for the repository's root, which for a worktree is the main checkout's. A folder above a
+repository doesn't count for it, so trusting `~/src` on the host isn't enough. What an agent changes there (an MCP server)
+stays with it. No container ever writes the host's file.
 
 One thing is lost: with `sessions/` apart, Claude Code sessions in different containers don't find each other to send messages.
 
