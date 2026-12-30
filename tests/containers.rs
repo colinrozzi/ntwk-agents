@@ -227,6 +227,41 @@ async fn an_agent_in_a_container_from_start_to_clean() {
     assert!(!state(&a).exists());
 }
 
+/// Claude Code asks about a worktree by its repository's own checkout, whatever is trusted above it,
+/// and waits for a person until it's answered. So both are trusted in the agent's own copy, though
+/// you never opened the repository; and nothing else is, nor is your own file changed
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agent_in_a_repo_never_opened_before_has_it_trusted() {
+    let w = World::new().await;
+    let before = read(home().join(".claude.json"));
+    let repo = w.dir.path().canonicalize().unwrap().join("repo");
+    for args in [&["init", "-q"][..], &["commit", "-q", "--allow-empty", "-m", "first"]] {
+        std::fs::create_dir_all(&repo).unwrap();
+        let o = Command::new("git").args(["-c", "user.name=test", "-c", "user.email=test@example.com", "-C"]).arg(&repo).args(args).output().unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    }
+    let trusted = |a: &Agent| -> Vec<String> {
+        let json: serde_json::Value = serde_json::from_str(&read(state(a).join("home/.claude.json"))).unwrap();
+        let mut all: Vec<String> = json["projects"].as_object().unwrap().iter().filter(|(_, p)| p["hasTrustDialogAccepted"] == true).map(|(at, _)| at.clone()).collect();
+        all.sort();
+        all
+    };
+
+    let id = w.app.start_agent(&Start { dir: String::new(), repos: vec![repo.to_string_lossy().into_owned()], ..w.agent("first") }).await.unwrap();
+    let a = w.until_is(&id, "running").await;
+    let tree = Path::new(&a.workspace).join("repo");
+    assert!(tree.join(".git").is_file(), "a worktree: {a:?}");
+    let mut both = vec![repo.to_string_lossy().into_owned(), tree.to_string_lossy().into_owned()];
+    both.sort();
+    assert_eq!(trusted(&a), both);
+
+    // and a folder that's no repository
+    let id = w.app.start_agent(&w.agent("plain")).await.unwrap();
+    let b = w.until_is(&id, "running").await;
+    assert_eq!(trusted(&b), [w.work().to_string_lossy()]);
+    assert_eq!(read(home().join(".claude.json")), before, "yours is as it was");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_crashed_agent_is_resumed_once_and_then_waits() {
     let w = World::new().await;

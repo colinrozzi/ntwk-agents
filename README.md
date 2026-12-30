@@ -224,6 +224,7 @@ When an agent ends, by itself or stopped, the runner removes the build output fr
 git ignores in folders named `target` (see [Disk and builds](#disk-and-builds)). Nothing else goes
 until `/clean`.
 
+An agent in a [container](#containers) starts without being asked whether its folder is trusted. Outside one,
 Claude Code asks whether you trust a workspace's repository the first time, and then remembers it for
 the repository: every later worktree of it starts without asking (it's `hasTrustDialogAccepted` on the
 main checkout's path in `~/.claude.json`). Until it's answered, `/ls` shows the agent waiting for you. A repo the agent
