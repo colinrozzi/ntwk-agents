@@ -2278,7 +2278,7 @@ dependencies = [
 [[package]]
 name = "theater"
 version = "0.3.30"
-source = "git+https://github.com/colinrozzi/theater?branch=main#01a14267b54346cf685ceade1f9b67817355a7cf"
+source = "git+https://github.com/colinrozzi/theater?branch=main#a347ab9b5f5c7ad46611c2bb070f273153fcab8d"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2310,7 +2310,7 @@ dependencies = [
 [[package]]
 name = "theater-chain"
 version = "0.3.11"
-source = "git+https://github.com/colinrozzi/theater?branch=main#01a14267b54346cf685ceade1f9b67817355a7cf"
+source = "git+https://github.com/colinrozzi/theater?branch=main#a347ab9b5f5c7ad46611c2bb070f273153fcab8d"
 dependencies = [
  "console",
  "hex",
@@ -2323,7 +2323,7 @@ dependencies = [
 [[package]]
 name = "theater-handler-process"
 version = "0.1.1"
-source = "git+https://github.com/colinrozzi/theater?branch=main#01a14267b54346cf685ceade1f9b67817355a7cf"
+source = "git+https://github.com/colinrozzi/theater?branch=main#a347ab9b5f5c7ad46611c2bb070f273153fcab8d"
 dependencies = [
  "anyhow",
  "libc",
@@ -2337,7 +2337,7 @@ dependencies = [
 [[package]]
 name = "theater-handler-self"
 version = "0.3.14"
-source = "git+https://github.com/colinrozzi/theater?branch=main#01a14267b54346cf685ceade1f9b67817355a7cf"
+source = "git+https://github.com/colinrozzi/theater?branch=main#a347ab9b5f5c7ad46611c2bb070f273153fcab8d"
 dependencies = [
  "anyhow",
  "serde",
@@ -2349,7 +2349,7 @@ dependencies = [
 [[package]]
 name = "theater-native"
 version = "0.1.0"
-source = "git+https://github.com/colinrozzi/theater?branch=main#01a14267b54346cf685ceade1f9b67817355a7cf"
+source = "git+https://github.com/colinrozzi/theater?branch=main#a347ab9b5f5c7ad46611c2bb070f273153fcab8d"
 dependencies = [
  "theater",
  "tokio",
@@ -2358,7 +2358,7 @@ dependencies = [
 [[package]]
 name = "theater-store"
 version = "0.1.0"
-source = "git+https://github.com/colinrozzi/theater?branch=main#01a14267b54346cf685ceade1f9b67817355a7cf"
+source = "git+https://github.com/colinrozzi/theater?branch=main#a347ab9b5f5c7ad46611c2bb070f273153fcab8d"
 dependencies = [
  "anyhow",
  "hex",
