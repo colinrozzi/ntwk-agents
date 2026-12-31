@@ -215,7 +215,7 @@ fn drop_conn(conn: &str, why: &str) {
 fn act(out: Value) {
     for m in items(field(&out, "send")) {
         let conn = text(field(m, "conn"));
-        let data: Vec<u8> = items(field(m, "data")).iter().filter_map(|x| if let Value::U8(b) = x { Some(*b) } else { None }).collect();
+        let data = field(m, "data").and_then(Value::as_bytes).unwrap_or_default().into_owned();
         send(&conn, data);
     }
     for close in items(field(&out, "close")) {
