@@ -1,8 +1,8 @@
-//! The agent core's entry: see core.pact. It holds no agent state of its own (agent-rules does);
-//! it owns the connections and the order things happen in:
+//! The agent core's entry: see core.pact. It holds no agent state of its own (agent-rules does),
+//! nor connections (ntwk-peers does); it owns the order things happen in:
 //!
 //! - a watch notification goes to the rules, and the new events are pushed.
-//! - bytes from a peer go to the protocol, and what it answers goes back out.
+//! - what Theater says of a connection goes to ntwk-peers, which has the protocol answer.
 //!
 //! The protocol calls into the rules (ntwk:sync/app) while it runs: nothing here holds state
 //! across a call into another package.
@@ -28,21 +28,6 @@ pack_types!(file = "core.pact");
 fn log(msg: String);
 #[import(module = "theater:simple/self", name = "self")]
 fn self_id() -> String;
-
-#[import(module = "theater:simple/tcp", name = "connect")]
-fn tcp_connect(address: String) -> Result<String, String>;
-#[import(module = "theater:simple/tcp", name = "listen")]
-fn tcp_listen(address: String) -> Result<String, String>;
-#[import(module = "theater:simple/tcp", name = "activate")]
-fn tcp_activate(conn: String) -> Result<(), String>;
-#[import(module = "theater:simple/tcp", name = "set-active")]
-fn tcp_set_active(conn: String, mode: String) -> Result<(), String>;
-#[import(module = "theater:simple/tcp", name = "set-write-timeout")]
-fn tcp_set_write_timeout(ms: u64) -> Result<(), String>;
-#[import(module = "theater:simple/tcp", name = "send")]
-fn tcp_send(conn: String, data: Vec<u8>) -> Result<u64, String>;
-#[import(module = "theater:simple/tcp", name = "close")]
-fn tcp_close(conn: String) -> Result<(), String>;
 
 #[import(module = "theater:simple/message-server-host", name = "register")]
 fn register() -> Result<(), String>;
@@ -90,26 +75,28 @@ fn rules_heard() -> Value;
 #[import(module = "ntwk:agents/rules", name = "has-read")]
 fn rules_has_read() -> Result<bool, String>;
 
-#[import(module = "ntwk:sync/protocol", name = "open")]
-fn sync_open(conn: String, initiator: bool) -> Value;
-#[import(module = "ntwk:sync/protocol", name = "closed")]
-fn sync_closed(conn: String) -> bool;
-#[import(module = "ntwk:sync/protocol", name = "receive")]
-fn sync_receive(conn: String, data: Vec<u8>) -> Value;
-#[import(module = "ntwk:sync/protocol", name = "stored")]
-fn sync_stored(events: Value) -> Value;
-#[import(module = "ntwk:sync/protocol", name = "peers")]
-fn sync_peers() -> Value;
-
-/// How long a send may take. The protocol sends a peer only what it says it takes, which the sockets
-/// hold, so only one that doesn't say (its ntwk is older) and isn't reading gets here: while it does,
-/// every other peer waits, so it's soon dropped. Well under the 30 s a caller of this actor waits
-const SEND_MS: u64 = 10_000;
-
-struct Peer {
-    address: String,
-    conn: Option<String>,
-}
+#[import(module = "ntwk:peers/connections", name = "setup")]
+fn peers_setup(listen: String) -> Result<(), String>;
+#[import(module = "ntwk:peers/connections", name = "add-peer")]
+fn peers_add(address: String) -> bool;
+#[import(module = "ntwk:peers/connections", name = "tick")]
+fn peers_tick() -> bool;
+#[import(module = "ntwk:peers/connections", name = "peers")]
+fn peers_all() -> Value;
+#[import(module = "ntwk:peers/connections", name = "accepted")]
+fn peers_accepted(conn: String) -> Value;
+#[import(module = "ntwk:peers/connections", name = "connected")]
+fn peers_connected(conn: String, outcome: Value) -> Value;
+#[import(module = "ntwk:peers/connections", name = "received")]
+fn peers_received(conn: String, data: Vec<u8>) -> Value;
+#[import(module = "ntwk:peers/connections", name = "closed")]
+fn peers_closed(conn: String) -> bool;
+#[import(module = "ntwk:peers/connections", name = "stored")]
+fn peers_stored(events: Value) -> Value;
+#[import(module = "ntwk:peers/connections", name = "send")]
+fn peers_send(conn: String, data: Vec<u8>) -> Value;
+#[import(module = "ntwk:peers/connections", name = "drop")]
+fn peers_drop(conn: String, why: String) -> Value;
 
 /// Where a connection is with being in step (see in_step)
 #[derive(Default)]
@@ -125,7 +112,6 @@ struct Round {
 }
 
 struct State {
-    peers: Vec<Peer>,
     /// by connection, once in_step was asked for
     rounds: BTreeMap<String, Round>,
 }
@@ -192,64 +178,6 @@ fn ready() -> Result<(), String> {
         Ok(())
     } else {
         Err("agent core: not set up".to_string())
-    }
-}
-
-// ── the protocol, on TCP ────────────────────────────────────────────────────
-
-/// Send on a connection; one it fails on is dropped, as part of a frame may have gone, so nothing can
-/// follow it
-fn send(conn: &str, data: Vec<u8>) {
-    if let Err(e) = tcp_send(conn.to_string(), data) {
-        drop_conn(conn, &format!("send: {}", e));
-    }
-}
-
-fn drop_conn(conn: &str, why: &str) {
-    log(format!("agent-core: dropping {}: {}", conn, why));
-    let _ = tcp_close(conn.to_string());
-    sync_closed(conn.to_string());
-    forget(conn);
-}
-
-fn act(out: Value) {
-    for m in items(field(&out, "send")) {
-        let conn = text(field(m, "conn"));
-        let data: Vec<u8> = items(field(m, "data")).iter().filter_map(|x| if let Value::U8(b) = x { Some(*b) } else { None }).collect();
-        send(&conn, data);
-    }
-    for close in items(field(&out, "close")) {
-        drop_conn(&text(field(close, "conn")), &text(field(close, "why")));
-    }
-}
-
-fn forget(conn: &str) {
-    STATE.with_mut(|st| {
-        st.rounds.remove(conn);
-        for p in st.peers.iter_mut() {
-            if p.conn.as_deref() == Some(conn) {
-                p.conn = None;
-            }
-        }
-    });
-}
-
-fn connect_all() {
-    let todo: Vec<String> = STATE.with(|st| st.peers.iter().filter(|p| p.conn.is_none()).map(|p| p.address.clone()).collect());
-    for address in todo {
-        // not up: the next tick tries again
-        let Ok(conn) = tcp_connect(address.clone()) else { continue };
-        STATE.with_mut(|st| {
-            if let Some(p) = st.peers.iter_mut().find(|p| p.address == address) {
-                p.conn = Some(conn.clone());
-            }
-        });
-        act(sync_open(conn.clone(), true));
-        if let Err(e) = tcp_set_active(conn.clone(), "active".to_string()) {
-            log(format!("agent-core: {}: {}", address, e));
-            sync_closed(conn.clone());
-            forget(&conn);
-        }
     }
 }
 
@@ -359,8 +287,11 @@ fn resumed(agent: String) -> Value {
 #[export(name = "ntwk:agents/core.in-step")]
 fn in_step() -> Value {
     let r = ready().map(|_| {
-        let (fleet, heard, peers) = (rules_fleet(), rules_heard(), sync_peers());
+        let (fleet, heard, peers) = (rules_fleet(), rules_heard(), peers_all());
         let mut whole = number(field(&heard, "unseen")) == 0;
+        // of the connections there still are
+        let conns: Vec<String> = items(Some(&peers)).iter().map(|p| text(field(p, "conn"))).collect();
+        STATE.with_mut(|st| st.rounds.retain(|conn, _| conns.contains(conn)));
         for p in items(Some(&peers)) {
             let conn = text(field(p, "conn"));
             // asking before the fleet is active on it would end the connection
@@ -378,7 +309,7 @@ fn in_step() -> Value {
             });
             if ask {
                 let ask = format!("range {} {} {} 0", fleet, fleet, "0".repeat(64));
-                send(&conn, format!("{}\n{}", ask.len(), ask).into_bytes());
+                peers_send(conn, format!("{}\n{}", ask.len(), ask).into_bytes());
             }
         }
         Value::Record {
@@ -398,11 +329,10 @@ fn in_step() -> Value {
 #[export(name = "ntwk:agents/peers.setup")]
 fn setup(node: String, listen: String) -> Value {
     string((|| {
-        STATE.set(State { peers: Vec::new(), rounds: BTreeMap::new() });
+        STATE.set(State { rounds: BTreeMap::new() });
         register()?;
         let me = rules_setup(node, self_id())?;
-        tcp_set_write_timeout(SEND_MS)?;
-        tcp_listen(listen.clone()).map_err(|e| format!("listening on {}: {}", listen, e))?;
+        peers_setup(listen.clone())?;
         log(format!("agent-core: {} syncing on {}", &me[..8], listen));
         Ok(me)
     })())
@@ -415,16 +345,8 @@ fn as_coordinator() -> Value {
 
 #[export(name = "ntwk:agents/peers.add-peer")]
 fn add_peer(address: String) -> Value {
-    let new = ready().is_ok()
-        && STATE.with_mut(|st| {
-            if st.peers.iter().any(|p| p.address == address) {
-                return false;
-            }
-            st.peers.push(Peer { address, conn: None });
-            true
-        });
-    if new {
-        connect_all();
+    if ready().is_ok() {
+        peers_add(address);
     }
     unit(Ok(()))
 }
@@ -432,7 +354,7 @@ fn add_peer(address: String) -> Value {
 #[export(name = "ntwk:agents/peers.tick")]
 fn tick() -> Value {
     if ready().is_ok() {
-        connect_all();
+        peers_tick();
     }
     unit(Ok(()))
 }
@@ -447,7 +369,7 @@ fn status() -> Value {
         for a in items(Some(&rules_agents())) {
             out.push_str(&format!("agent {} {}\n", text(field(a, "name")), text(field(a, "status"))));
         }
-        for p in items(Some(&sync_peers())) {
+        for p in items(Some(&peers_all())) {
             let who = match field(p, "key") {
                 Some(Value::Option { value: Some(k), .. }) => text(Some(k))[..8].to_string(),
                 _ => "connecting".to_string(),
@@ -461,28 +383,37 @@ fn status() -> Value {
 
 // ── Theater's callbacks ─────────────────────────────────────────────────────
 
+/// What ntwk-peers answers for a connection, as Theater is answered. What it did isn't needed here
+fn opened(r: Value) -> Value {
+    unit(match r {
+        Value::Result { value: Err(e), .. } => Err(text(Some(&e))),
+        _ => Ok(()),
+    })
+}
+
 #[export(name = "theater:simple/tcp-client.handle-connection")]
 fn handle_connection(conn: String) -> Value {
-    if let Err(e) = tcp_activate(conn.clone()) {
-        return unit(Err(e));
-    }
-    act(sync_open(conn.clone(), false));
-    unit(tcp_set_active(conn, "active".to_string()))
+    opened(peers_accepted(conn))
 }
 
 #[export(name = "theater:simple/tcp-client.handle-connection-transfer")]
 fn handle_connection_transfer(conn: String) -> Value {
-    let _ = tcp_close(conn);
+    peers_drop(conn, "handed over, and this actor takes none".to_string());
     unit(Ok(()))
+}
+
+#[export(name = "theater:simple/tcp-client.on-connect")]
+fn on_connect(conn: String, outcome: Value) -> Value {
+    opened(peers_connected(conn, outcome))
 }
 
 #[export(name = "theater:simple/tcp-client.on-data")]
 fn on_data(conn: String, data: Vec<u8>) -> Value {
     let before = rules_heard();
-    let out = sync_receive(conn.clone(), data);
+    let did = peers_received(conn.clone(), data);
     let after = rules_heard();
     let same = |what: &str| number(field(&before, what)) == number(field(&after, what));
-    let quiet = same("admitted") && items(field(&out, "send")).is_empty();
+    let quiet = same("admitted") && number(field(&did, "sent")) == 0 && items(field(&did, "dropped")).is_empty();
     STATE.with_mut(|st| {
         if let Some(r) = st.rounds.get_mut(&conn).filter(|r| r.asked) {
             r.quiet &= quiet;
@@ -491,14 +422,12 @@ fn on_data(conn: String, data: Vec<u8>) -> Value {
             }
         }
     });
-    act(out);
     unit(Ok(()))
 }
 
 #[export(name = "theater:simple/tcp-client.on-close")]
 fn on_close(conn: String, _reason: String) -> Value {
-    sync_closed(conn.clone());
-    forget(&conn);
+    peers_closed(conn);
     unit(Ok(()))
 }
 
@@ -508,7 +437,7 @@ fn handle_send(message: Vec<u8>) -> Value {
     if ready().is_ok() {
         let new = rules_noted(message);
         if !items(Some(&new)).is_empty() {
-            act(sync_stored(new));
+            peers_stored(new);
         }
     }
     unit(Ok(()))
