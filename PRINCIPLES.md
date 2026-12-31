@@ -11,7 +11,7 @@ A person's runners and agents are one ntwk. Its genesis is the owner's, and the 
 coordinator, by key. An agent is an event in it, whose id is the agent's, and what happens to an agent names it in
 the body. It used to be a state machine for each agent and each runner.
 
-**Why:** a ntwk per app-thing (ntwk's docs/proposals/NTWKS.md). A runner follows the one ntwk and picks out the agents that name
+**Why:** a ntwk per app-thing (ntwk's docs/EVENTS.md). A runner follows the one ntwk and picks out the agents that name
 it, so there's no agent to discover.
 
 **So:** a new event follows the fleet's heads. `activity` is in the fleet too and may be noisy: if it is, it moves to a ntwk per
