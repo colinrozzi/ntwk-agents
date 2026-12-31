@@ -85,6 +85,21 @@ keeper.
 
 *Decided 2026-12-26 (ticket t-95dba1936e92).*
 
+## When memory is short, agents wait
+
+A new agent, and a heavy step of an agent's build, begins once there's room in memory for it. There's no number of
+agents, or of builds, that may run at once. The kernel's limits stay, for what this doesn't foresee.
+
+**Why:** agents hold little and now and then use a lot, so any fixed number is too low most of the time and too high
+when they all build. What has to be avoided is the kernel killing something, and that depends on memory only. A build that waits is
+late; one that's killed is lost, and may take the agent with it.
+
+**So:** what decides is measured, for all containers together, when a step begins. A step never waits for good: not when it's
+the only one, and not past a time. If memory can't be measured, nothing waits. Something heavy that isn't cargo's
+is a hook more to podman/room.rs, not a lower limit for everyone.
+
+*Decided in building, ticket t-445e6ff75cf5.*
+
 ## A runner acts on all it knows, or not at all
 
 A runner that starts does nothing about its agents until its core has read everything its node holds.

@@ -151,8 +151,11 @@ container of its own; without it, agents run as they always have. The start says
 with the folders it may read. You attach to it, and it says what it's doing, as any other.
 [docs/podman.md](docs/podman.md) is the design; in short:
 
-- **Limits:** 8 GB of memory, 4 CPUs and 2048 processes each, and 18 GB for all of them together. A build
-  that runs away is killed in its own container.
+- **Limits:** 8 GB of memory, 4 CPUs and 2048 processes each, and 18 GB for all of them together; and of swap 2 GB each
+  and 8 GB together, so what waits makes way for what works. A build that runs away is killed in its own container.
+- **When memory is short, they wait**, rather than have the kernel kill something. A new agent starts once there's
+  room for it: until then it's `starting`, and its session says why (`stop` calls it off). In agents' builds, cargo's compilers,
+  linkers and tests wait for room too, across containers. There's no limit on how many agents or builds there are.
 - **It has** its workspace, its repos' `.git`, `~/.claude` (so your settings, `auto` mode too, memories and
   login), nix, the internet, and this machine's ntwk apps. **It hasn't** the rest of your home:
   `--read <dir>` gives it a folder more, read-only.
@@ -348,7 +351,10 @@ tests/   agents.rs: a front end and a runner, with real tmux on a socket of the 
          commands.rs: the one-shot commands, as processes, against such a runner;
          containers.rs: agents in containers, with a stand-in for podman;
          restarts.rs: the root's restarts, and giving up
-podman/  ntwk-agents-podman, which makes, runs in and removes an agent's container, and its image
+         room.rs: what agents' builds wait with
+podman/  ntwk-agents-podman, which makes, runs in and removes an agent's container, and its image; room.rs,
+         what has builds and new agents wait for memory; memory-test.nix, ten agents building at once in a
+         VM, with real podman: `nix build -L .#memory-test` (it needs KVM, and 6 GB for a few minutes)
 spike/   the first spike: Claude Code driven through Theater's process handler
 ```
 

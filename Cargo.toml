@@ -13,6 +13,11 @@ path = "src/lib.rs"
 name = "ntwk-agents"
 path = "src/main.rs"
 
+# what the builds of agents in containers wait with (podman/image.nix builds it, by itself)
+[[bin]]
+name = "ntwk-agents-room"
+path = "podman/room.rs"
+
 [dependencies]
 ntwk-host = { git = "https://github.com/colinrozzi/ntwk", branch = "main" }
 theater-native = { git = "https://github.com/colinrozzi/theater", branch = "main" }

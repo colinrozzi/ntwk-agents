@@ -6,7 +6,8 @@
 //
 // Each tick it reconciles the agents that name it with its tmux sessions:
 //   starting  → make its workspace (if it has repos), check its directory, start it
-//               (remain-on-exit on, so its end is kept), `running`
+//               (remain-on-exit on, so its end is kept), `running`. One in a container waits in its
+//               session, still starting, while there's no memory for it
 //   running   → its pane exited: `ended` with the status, and the session closed; gone: `ended`;
 //               first, its workspace's build output is removed (what git ignores in `target`)
 //               else, what it's doing, when that changes: `activity`

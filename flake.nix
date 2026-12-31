@@ -81,7 +81,7 @@
               version = (lib.importTOML ./Cargo.toml).package.version;
               src = lib.fileset.toSource {
                 root = ./.;
-                fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ./rules/src/agent.rs ];
+                fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ./podman/room.rs ./rules/src/agent.rs ];
               };
               cargoLock = vendored ./Cargo.lock;
               nativeBuildInputs = [ pkgs.pkg-config ];
@@ -100,11 +100,13 @@
               doCheck = false;
               meta.mainProgram = "ntwk-agents";
             };
-        } // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+        } // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (rec {
           # What a runner needs on its PATH to run agents in containers: ntwk-agents-podman, and the
           # agents' image, which is this package's to keep
           podman = import ./podman/image.nix { inherit pkgs; };
-        });
+          # many agents building at once, in a VM: run by hand
+          memory-test = import ./podman/memory-test.nix { inherit pkgs podman; };
+        }));
 
       # What build.sh and the tests need
       devShells = eachSystem (pkgs: ntwkPkgs: {

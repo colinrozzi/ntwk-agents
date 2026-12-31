@@ -29,6 +29,8 @@ Where this differs from the design below:
 | | a start may name folders to read (`--read`), read-only, on record in its start |
 | | without a token file, no GitHub credentials. With one, the token is in the environment of the agent's command only: not in a file, nor in `podman inspect` |
 
+Agents may also use swap, and wait for memory: [below](#when-memory-is-short).
+
 Not built: a check that the disk isn't nearly full, and a limit on the shared cargo and nix caches in
 `~/.cache/ntwk-agents` (sccache's has one: 20 GB). Nix's daemon still needs its own limit, in `/etc/nixos`.
 
@@ -112,15 +114,15 @@ on tmux for now.
 
 | limit | proposed | at the limit |
 |---|---|---|
-| memory (no swap) | 8 GB | the kernel kills the biggest process in the container, so usually a compiler or linker. The build fails with `signal: 9`, and Claude Code sees that and goes on |
+| memory | 8 GB, and 2 GB of swap | the kernel kills the biggest process in the container, so usually a compiler or linker. The build fails with `signal: 9`, and Claude Code sees that and goes on |
 | CPU | 4 | it's slowed. cargo and `nproc` see 4 rather than 24, so builds start 4 jobs without being told |
 | processes | 2048 | `fork` fails |
-| all agents together | 18 GB | the kernel kills the biggest process among all agents |
+| all agents together | 18 GB, and 8 GB of swap | the kernel kills the biggest process among all agents |
 | disk | none | see below |
 
 The last memory limit is the one that saves the box: twelve agents at 8 GB each are 96 GB. It's on a systemd
 slice that every container is in (`--cgroup-parent`). Within it agents can still cost each other a
-build, when many are at work. If that's common, the runner should start fewer at a time.
+build, when many are at work: so they [wait](#when-memory-is-short) before that.
 
 A session costs more than Claude Code: the rust-analyzer plugin is on, and one of those had 1.8 GB when the kernel
 killed it that night.
@@ -128,6 +130,35 @@ killed it that night.
 If Claude Code itself is what's killed, that's a crash: see [resume](#resume-after-a-crash). podman's
 `OOMKilled` stays false when it isn't the container's first process that dies, so the runner should read
 `oom_kill` in the container's `memory.events`, and say in `/ls` that something ran out of memory.
+
+### When memory is short
+
+Ticket t-445e6ff75cf5. The limits keep the box up, but at 18 GB the kernel killed whichever agent's process was
+biggest, and a waiting agent couldn't give up any of its memory, as agents had no swap. Two things changed:
+
+- **Swap.** What an agent that waits holds can go to swap, which with zram is the same memory, compressed. It's
+  bounded for each, so a runaway can't take it all, and for all.
+- **Waiting for room** (`podman/room.rs`). Room is what agents can still use before the kernel has to kill one's
+  process: what's left of their limit, or of the machine's memory if that's less. A step of a build (a compiler with its linker, or a test) begins once there's room for it, whichever
+  container it's in. A step takes seconds to use what it will, so for its first eight it counts as an eighth of what an
+  agent may have (1 GB), or half for a test (4 GB); after that, as what it uses. A new agent waits for a quarter (2 GB),
+  and half the free swap counts as room for it, as it mostly waits. For steps swap doesn't count: it's the slack for one that uses
+  more than was thought.
+
+It hooks in where cargo lets it: `RUSTC_WRAPPER` (it then runs sccache) and the target's `runner`, both in the
+container's environment. A `runner` for the host's target in a repo's own `.cargo/config.toml` gives way to that. Other heavy
+things (a `make`, a program an agent runs itself) don't wait, and have only the limits. The steps running now are locked files in
+`~/.cache/ntwk-agents/steps`, and a lock goes with its process. A step never waits when no other runs, nor more than two
+minutes, so nothing can hold up a build for good. A new agent waits as long as it takes.
+
+Measured with `podman/memory-test.nix` (a VM with real podman, everything a sixth of the box; ten agents, all
+building at once, 170 steps):
+
+| | steps that failed | processes killed | waiting agents killed | time |
+|---|---|---|---|---|
+| before | 90 | 100 | all 10 | 47 s, with half the work lost |
+| swap only | 27 | 37 | all 10 | 79 s |
+| swap, and waiting | 0 | 0 | 0 | 133 s |
 
 **nix's daemon is outside all this.** A `nix build` in a container runs in `nix-daemon.service`, which on
 this box has no memory limit, 24 jobs at once, every core for each, and has peaked at 15.4 GB. Containers
@@ -281,7 +312,8 @@ agentry (`~/work/actors/agentry`; images and recipes in `~/.config/agentry`; an 
 
 - Pushing, and `gh` in a container: there's no token to give it yet.
 - Two sessions refreshing the login at the same moment. The lock's place is a guess from its name.
-- Many agents at once: how often 18 GB makes them lose builds to each other.
+- Many agents at once on the box itself: in a VM they no longer lose builds to each other
+  ([above](#when-memory-is-short)).
 - An agent whose work needs podman itself, or files outside its workspace (this ticket needed both).
 
 ## Questions for Colin
