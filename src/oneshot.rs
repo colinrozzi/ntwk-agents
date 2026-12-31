@@ -267,7 +267,7 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<()
                 "run" => app.start_agent(&Start { run: "command".into(), dir: there(place)?.into(), ..new }).await?,
                 _ => app.start_agent(&Start { dir: there(place)?.into(), ..new }).await?,
             };
-            now(format!("{name} was asked for, and its runner hasn't started it. It still may: `ntwk-agents stop {}` calls it off", &id[..12]));
+            now(format!("{name} was asked for, and its runner hasn't started it. It still may, and one in a container waits while there's no memory for it: `ntwk-agents stop {}` calls it off", &id[..12]));
             let a = until(&app, &id, |a| a.status == "running" || a.status == "ended").await?;
             match a.why.as_str() {
                 _ if a.status == "running" => println!("{}", attach(&a)),

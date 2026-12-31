@@ -64,11 +64,17 @@ fn home() -> &'static Path {
         let bin = home.join("bin");
         std::fs::create_dir(&bin).unwrap();
         let load = "#!/bin/sh\necho image\n";
-        for (name, script) in [("podman", PODMAN), ("claude", CLAUDE), ("systemctl", "#!/bin/sh\n"), ("load", load)] {
+        for (name, script) in [("podman", PODMAN), ("claude", CLAUDE), ("systemctl", "#!/bin/sh\n[ \"$2\" != show ] || echo /agents\n"), ("load", load)] {
             std::fs::write(bin.join(name), script).unwrap();
             std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        std::os::unix::fs::symlink(concat!(env!("CARGO_MANIFEST_DIR"), "/podman/ntwk-agents-podman"), bin.join("ntwk-agents-podman")).unwrap();
+        // copies, side by side as they're installed
+        for (from, name) in [(concat!(env!("CARGO_MANIFEST_DIR"), "/podman/ntwk-agents-podman"), "ntwk-agents-podman"), (env!("CARGO_BIN_EXE_ntwk-agents-room"), "ntwk-agents-room")] {
+            std::fs::copy(from, bin.join(name)).unwrap();
+        }
+        std::fs::create_dir_all(home.join("cgroups/agents")).unwrap();
+        std::env::set_var("NTWK_CGROUPS", home.join("cgroups"));
+        agents_use(&home, 1);
         std::fs::write(home.join(".claude.json"), r#"{"theme": "dark", "projects": {"/secret": {"hasTrustDialogAccepted": true}}}"#).unwrap();
         std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()));
         std::env::set_var("HOME", &home);
@@ -82,6 +88,15 @@ fn home() -> &'static Path {
         dir
     })
     .path()
+}
+
+/// What the kernel says all agents use, in GB of the 18 they may
+fn agents_use(home: &Path, gb: u64) {
+    let at = home.join("cgroups/agents");
+    for (file, says) in [("memory.max", 18 << 30), ("memory.swap.max", 0), ("memory.current", gb << 30), ("memory.stat", 0)] {
+        std::fs::write(at.join("new"), if file == "memory.stat" { format!("anon {}\n", gb << 30) } else { format!("{says}\n") }).unwrap();
+        std::fs::rename(at.join("new"), at.join(file)).unwrap();
+    }
 }
 
 /// A tmux server of the test's own: gone, with its socket file, however the test ends
@@ -200,12 +215,16 @@ async fn an_agent_in_a_container_from_start_to_clean() {
 
     let args = read(container(&a).with_extension("args"));
     let has = |x: &str| args.contains(x);
-    for limit in ["--memory\n8g\n", "--memory-swap\n8g\n", "--cpus\n4\n", "--pids-limit\n2048\n", "--cgroup-parent\nntwkagents.slice\n", "--read-only\n"] {
+    for limit in ["--memory\n8g\n", "--memory-swap\n10737418240\n", "--cpus\n4\n", "--pids-limit\n2048\n", "--cgroup-parent\nntwkagents.slice\n", "--read-only\n"] {
         assert!(has(limit), "{limit:?} in {args}");
     }
     let work = w.work();
     assert!(has(&format!("-v\n{0}:{0}\n", work.display())) && has(&format!("-v\n{data}:{data}:ro\n")), "{args}");
     assert!(!args.contains("ghp_test"), "podman isn't told the token");
+    // its builds' compilers and tests go through what has them wait for room (tests/room.rs)
+    for with in ["RUSTC_WRAPPER=/run/ntwk-agents-room\n", "NTWK_ROOM_THEN=/bin/sccache\n", "_UNKNOWN_LINUX_GNU_RUNNER=/run/ntwk-agents-room --\n", ":/run/ntwk-agents:ro\n"] {
+        assert!(has(with), "{with:?} in {args}");
+    }
 
     // Claude Code has its first message and the token, and ~/.claude.json without other projects
     let given = until_says(state(&a).join("home/claude-args"), "hello there").await;
@@ -225,6 +244,33 @@ async fn an_agent_in_a_container_from_start_to_clean() {
     w.app.clean(&id, false).await.unwrap();
     w.until(&id, "cleaned", |a| a.clean == "done").await;
     assert!(!state(&a).exists());
+}
+
+/// (the tests beside this one wait too, meanwhile)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agent_waits_to_start_while_there_is_no_room_in_memory() {
+    let w = World::new().await;
+    agents_use(home(), 17);
+    let id = w.app.start_agent(&w.agent("later")).await.unwrap();
+    let called_off = w.app.start_agent(&w.agent("never")).await.unwrap();
+    let pane = || {
+        let o = Command::new("tmux").arg("-S").arg(w.dir.path().join("tmux")).args(["capture-pane", "-p", "-t", &format!("later-{}:", &id[..6])]).output().unwrap();
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    for _ in 0..100 {
+        if pane().contains("waiting for memory") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let says = pane();
+    assert!(says.contains("waiting for memory"), "{says}");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    w.until_is(&id, "starting").await;
+    w.app.stop(&called_off).await.unwrap();
+    assert_eq!(w.until_is(&called_off, "ended").await.why, "stopped before it started");
+    agents_use(home(), 1);
+    w.until_is(&id, "running").await;
 }
 
 /// Claude Code asks about a worktree by its repository's own checkout, whatever is trusted above it,

@@ -21,9 +21,10 @@
 # NTWK_AGENT_LOAD (a program that writes it out).
 set -euo pipefail
 
-# each agent's, and (total) all of them together. There's no swap beyond them
-memory=${NTWK_AGENT_MEMORY:-8g} cpus=${NTWK_AGENT_CPUS:-4} pids=${NTWK_AGENT_PIDS:-2048}
-total=${NTWK_AGENTS_MEMORY:-18G} slice=${NTWK_AGENTS_SLICE:-ntwkagents.slice}
+# each agent's, and (total) all of them together. The swap is beyond that, for what agents that wait
+# hold: a little for each, so a runaway can't take it all
+memory=${NTWK_AGENT_MEMORY:-8g} swap=${NTWK_AGENT_SWAP:-2g} cpus=${NTWK_AGENT_CPUS:-4} pids=${NTWK_AGENT_PIDS:-2048}
+total=${NTWK_AGENTS_MEMORY:-18G} total_swap=${NTWK_AGENTS_SWAP:-8G} slice=${NTWK_AGENTS_SLICE:-ntwkagents.slice}
 # a folder for each agent, and the build caches they share
 root=${NTWK_AGENTS_CONTAINERS:-$HOME/.local/share/ntwk-agents/containers}
 cache=${NTWK_AGENTS_CACHE:-$HOME/.cache/ntwk-agents}
@@ -45,6 +46,9 @@ step() {
   local said
   said=$("$@" 2>&1 >/dev/null) || die "$(grep -v '^[[:space:]]*$' <<<"$said" | tail -n 1 || :)"
 }
+
+# 8g, as podman has it, in bytes
+bytes() { numfmt --from=iec "${1^^}" 2>/dev/null || die "no such size: $1"; }
 
 # a session's name is a folder's here
 named() { case ${1:-} in '' | */* | .* | -*) usage ;; esac; }
@@ -225,8 +229,29 @@ if ! podman image exists "$NTWK_AGENT_IMAGE"; then
   podman images --format '{{.Repository}}:{{.Tag}}' "${NTWK_AGENT_IMAGE%:*}" | grep -vxF "$NTWK_AGENT_IMAGE" | xargs -r podman rmi >/dev/null 2>&1 || :
 fi
 # every agent is under this too, so together they can't fill the box
-step systemctl --user set-property --runtime "$slice" "MemoryMax=$total" MemorySwapMax=0
+step systemctl --user set-property --runtime "$slice" "MemoryMax=$total" "MemorySwapMax=$total_swap"
+step systemctl --user start "$slice"
 exec 9>&-
+
+# When there's no room in memory, a new agent waits, and so do the heavy steps of the others' builds
+# (room.rs): cargo runs its compilers and tests through that
+limit=$(bytes "$memory")
+beyond=$(bytes "$swap")
+export NTWK_ROOM_AGENT=$limit NTWK_ROOM_STEPS=$cache/steps
+rooms=$(dirname "$(readlink -f "$0")")/ntwk-agents-room
+cgroup=$(systemctl --user show -p ControlGroup --value "$slice" 2>/dev/null) || cgroup=''
+[ -z "$cgroup" ] || cgroup=${NTWK_CGROUPS:-/sys/fs/cgroup}$cgroup
+wrap=(-e RUSTC_WRAPPER=/bin/sccache)
+if [ -x "$rooms" ] && [ -n "$cgroup" ] && [ -r "$cgroup/memory.stat" ]; then
+  NTWK_ROOM_CGROUP=$cgroup "$rooms" --wait "waiting for memory: the agents here are using what there is. This one starts once there's room; stop one that's done, for that to be sooner"
+  step mkdir -p "$NTWK_ROOM_STEPS"
+  mount "$cgroup" /run/ntwk-agents ro
+  mount "$NTWK_ROOM_STEPS" "$NTWK_ROOM_STEPS"
+  mount "$rooms" /run/ntwk-agents-room ro
+  wrap=(-e RUSTC_WRAPPER=/run/ntwk-agents-room -e NTWK_ROOM_THEN=/bin/sccache
+    -e "CARGO_TARGET_$(uname -m | tr '[:lower:]' '[:upper:]')_UNKNOWN_LINUX_GNU_RUNNER=/run/ntwk-agents-room --"
+    -e NTWK_ROOM_CGROUP=/run/ntwk-agents -e NTWK_ROOM_AGENT -e NTWK_ROOM_STEPS)
+fi
 
 # the one before a crash isn't trusted: what mattered was kept outside it
 step remove "ntwk-$name"
@@ -236,11 +261,11 @@ host=${name:0:63}
 step podman run -d --name "ntwk-$name" --label "ntwk-agent=$name" --label "ntwk-runner=$runner" --hostname "$host" \
   --init --read-only --read-only-tmpfs=false \
   --userns keep-id --user "$(id -u):$(id -g)" --cap-drop all --security-opt no-new-privileges \
-  --cgroup-parent "$slice" --memory "$memory" --memory-swap "$memory" --cpus "$cpus" --pids-limit "$pids" \
+  --cgroup-parent "$slice" --memory "$memory" --memory-swap "$((limit + beyond))" --cpus "$cpus" --pids-limit "$pids" \
   --network "$network" \
   -e "HOME=$HOME" -e "USER=${USER:-$(id -un)}" -e SHELL=/bin/bash -e TMPDIR=/tmp -e COLORTERM=truecolor \
   -e "NTWK_KEYS=$keys" -e "NTWK_PEERS=$peers" \
-  -e RUSTC_WRAPPER=/bin/sccache -e CARGO_INCREMENTAL=0 -e SCCACHE_CACHE_SIZE=20G \
+  "${wrap[@]}" -e CARGO_INCREMENTAL=0 -e SCCACHE_CACHE_SIZE=20G \
   "${args[@]}" -w "$dir" "$NTWK_AGENT_IMAGE" sleep infinity
 
 # what it says it's doing: a link would have this read a file of yours instead

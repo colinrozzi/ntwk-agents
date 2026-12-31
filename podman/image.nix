@@ -27,6 +27,10 @@ let
   extraCommands = "mkdir -p nix home tmp var/tmp run etc";
   # by what's in it, so another one is another image
   tag = lib.substring 0 16 (builtins.hashString "sha256" (builtins.unsafeDiscardStringContext (builtins.toJSON [ "${env}" config extraCommands ])));
+  # links to nothing but libc
+  room = pkgs.runCommandCC "ntwk-agents-room" { nativeBuildInputs = [ pkgs.rustc ]; } ''
+    mkdir -p $out/bin && rustc --edition 2021 -O -o $out/bin/ntwk-agents-room ${./room.rs}
+  '';
   image = pkgs.dockerTools.streamLayeredImage {
     name = "localhost/ntwk-agent";
     contents = [ env ];
@@ -37,6 +41,7 @@ in
 # podman, tmux, git and systemctl are the host's: rootless podman needs what the host has set up
 pkgs.runCommand "ntwk-agents-podman" { nativeBuildInputs = [ pkgs.makeWrapper ]; meta.mainProgram = "ntwk-agents-podman"; } ''
   install -Dm755 ${./ntwk-agents-podman} $out/bin/ntwk-agents-podman
+  install -m755 ${room}/bin/ntwk-agents-room $out/bin/
   patchShebangs $out/bin
   wrapProgram $out/bin/ntwk-agents-podman \
     --suffix PATH : ${lib.makeBinPath (with pkgs; [ jq util-linux coreutils gnugrep gnused findutils ])} \
