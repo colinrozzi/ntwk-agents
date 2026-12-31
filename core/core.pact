@@ -1,5 +1,5 @@
 // The agent core: one actor, this entry composed with agent-rules (the fleet), ntwk-sync (the
-// protocol), ntwk-causal (the order), ntwk-client (the node) and ntwk-accepting. The entry owns the actor's surface: the interface front
+// protocol), ntwk-peers (its connections), ntwk-causal (the order), ntwk-client (the node) and ntwk-accepting. The entry owns the actor's surface: the interface front
 // ends and the runner call (ntwk:agents/core), the one its host calls (ntwk:agents/peers), and
 // Theater's callbacks for its sync connections and its node's watch.
 
@@ -95,22 +95,7 @@ record step {
     events: u32,
 }
 
-// ntwk-sync's (../ntwk/sync/package/sync.pact)
-record send {
-    conn: string,
-    data: list<u8>,
-}
-
-record close {
-    conn: string,
-    why: string,
-}
-
-record out {
-    send: list<send>,
-    close: list<close>,
-}
-
+// ntwk-peers' (../ntwk/peers/peers.pact)
 record peer {
     conn: string,
     // its key, once it proved it
@@ -120,19 +105,25 @@ record peer {
     scopes: list<string>,
 }
 
+// what a call did
+record done {
+    // how many messages it sent
+    sent: u32,
+    // the connections it dropped, for an app that keeps something by connection: they're gone, on-close or not
+    dropped: list<string>,
+}
+
+// a peer to stay connected to
+record address {
+    address: string,
+    // its connection, or the first connect to it while that's under way, as in peers
+    conn: option<string>,
+}
+
 imports {
     theater:simple/self {
         log: func(msg: string),
         self: func() -> string,
-    }
-    theater:simple/tcp {
-        connect: func(address: string) -> result<string, string>,
-        listen: func(address: string) -> result<string, string>,
-        activate: func(connection-id: string) -> result<_, string>,
-        set-active: func(connection-id: string, mode: string) -> result<_, string>,
-        send: func(connection-id: string, data: list<u8>) -> result<u64, string>,
-        set-write-timeout: func(timeout-ms: u64) -> result<_, string>,
-        close: func(connection-id: string) -> result<_, string>,
     }
     theater:simple/message-server-host {
         register: func() -> result<_, string>,
@@ -160,13 +151,20 @@ imports {
         heard: func() -> heard,
         has-read: func() -> result<bool, string>,
     }
-    ntwk:sync/protocol {
-        open: func(conn: string, initiator: bool) -> out,
-        closed: func(conn: string) -> bool,
-        receive: func(conn: string, data: list<u8>) -> out,
-        stored: func(events: list<stored-event>) -> out,
-        refresh: func() -> out,
+    ntwk:peers/connections {
+        setup: func(listen: string) -> result<_, string>,
+        add-peer: func(address: string) -> bool,
+        tick: func() -> bool,
+        addresses: func() -> list<address>,
         peers: func() -> list<peer>,
+        accepted: func(conn: string) -> result<done, string>,
+        connected: func(conn: string, outcome: result<_, string>) -> result<done, string>,
+        received: func(conn: string, data: list<u8>) -> done,
+        closed: func(conn: string) -> bool,
+        stored: func(events: list<stored-event>) -> done,
+        refresh: func() -> done,
+        send: func(conn: string, data: list<u8>) -> done,
+        drop: func(conn: string, why: string) -> done,
     }
 }
 
@@ -207,6 +205,7 @@ exports {
 
     theater:simple/tcp-client.handle-connection: func(connection-id: string) -> result<_, string>,
     theater:simple/tcp-client.handle-connection-transfer: func(connection-id: string) -> result<_, string>,
+    theater:simple/tcp-client.on-connect: func(connection-id: string, outcome: result<_, string>) -> result<_, string>,
     theater:simple/tcp-client.on-data: func(connection-id: string, data: list<u8>) -> result<_, string>,
     theater:simple/tcp-client.on-close: func(connection-id: string, reason: string) -> result<_, string>,
 

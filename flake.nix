@@ -70,7 +70,7 @@
             cp ${wasms}/ntwk-node.wasm $out/
             cp ${ntwk}/node/manifest.toml $out/ntwk-node.toml
             ntwk-compose -o $out/agent-core.wasm ${wasm "core"}/agent_core.wasm \
-              ${wasm "rules"}/agent_rules.wasm ${wasms}/ntwk-sync.wasm ${wasms}/ntwk-causal.wasm ${wasms}/ntwk-client.wasm \
+              ${wasm "rules"}/agent_rules.wasm ${wasms}/ntwk-sync.wasm ${wasms}/ntwk-peers.wasm ${wasms}/ntwk-causal.wasm ${wasms}/ntwk-client.wasm \
               ${wasms}/ntwk-accepting.wasm
           '';
 
