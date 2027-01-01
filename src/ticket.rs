@@ -61,11 +61,14 @@ struct Project {
     members: Vec<String>,
 }
 
+/// ntwk-tickets: `$NTWK_TICKETS`, or the one on PATH
+pub fn program() -> OsString {
+    std::env::var_os("NTWK_TICKETS").filter(|p| !p.is_empty()).unwrap_or_else(|| "ntwk-tickets".into())
+}
+
 impl Tickets {
-    /// `$NTWK_TICKETS`, or the one on PATH
     pub fn new(timeout: Duration, as_coordinator: bool) -> Tickets {
-        let program = std::env::var_os("NTWK_TICKETS").filter(|p| !p.is_empty()).unwrap_or_else(|| "ntwk-tickets".into());
-        Tickets { program, until: Instant::now() + timeout, as_coordinator }
+        Tickets { program: program(), until: Instant::now() + timeout, as_coordinator }
     }
 
     /// Run one of its commands: its stdout
@@ -194,7 +197,13 @@ Found something else that needs doing? Leave it, and open a ticket for it, as pa
 
     ntwk-tickets new --as runner --parent {name} {project} 'its title' 'what you found, and how to see it'
 
-Leave the ticket's status and assignee alone: whether it's done is a person's call. Once the PRs linked here are merged, it's made done.
+## When it's finished
+
+Whether the work is finished is yours to judge, and you end by saying so. Once it is, and not while something of it is still yours to see to, make the ticket done:
+
+    ntwk-tickets status --as runner {name} done
+
+Push and report before that: it's the last thing you do. Once it's done and your turn is over, you're stopped, and your workspace is removed (it's kept if something in it isn't committed or pushed). If you can't finish it, leave the ticket as it is, and say on it why. Leave its assignee alone.
 "
         );
         let cut = format!("\n[It goes on: `ntwk-tickets show {name}` has all of it.]\n");
@@ -226,7 +235,7 @@ mod tests {
     fn a_brief_is_the_ticket_then_the_prompt_then_how_to_report() {
         let b = ticket("It's broken.", &["on Mondays", "\0and\x1b Tuesdays"]).brief("Mind the tests.", false);
         let at = |x: &str| b.find(x).unwrap_or_else(|| panic!("no {x:?} in {b}"));
-        let order = ["# Fix it", "It's broken.", "abababab said:\n\non Mondays", "and Tuesdays", "Mind the tests.", "ntwk-tickets comment --as runner t-3f9a2c3f9a2c "].map(at);
+        let order = ["# Fix it", "It's broken.", "abababab said:\n\non Mondays", "and Tuesdays", "Mind the tests.", "ntwk-tickets comment --as runner t-3f9a2c3f9a2c ", "ntwk-tickets status --as runner t-3f9a2c3f9a2c done\n"].map(at);
         assert!(order.is_sorted(), "{b}");
         assert!(!b.contains("example.com") && !b.contains("It goes on"), "{b}");
         let bare = ticket("", &[]).brief("", false);

@@ -301,7 +301,7 @@ fn texts(v: Option<&Value>) -> Vec<String> {
 }
 
 fn as_bytes(v: Option<&Value>) -> Vec<u8> {
-    v.map(|l| items(l).iter().filter_map(|x| if let Value::U8(b) = x { Some(*b) } else { None }).collect()).unwrap_or_default()
+    v.and_then(Value::as_bytes).unwrap_or_default().into_owned()
 }
 
 /// The ok of a result value

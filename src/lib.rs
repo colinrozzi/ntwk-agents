@@ -134,6 +134,15 @@ pub struct RunnerOptions {
     pub github_token: Option<PathBuf>,
 }
 
+/// To be a controller, which does what follows from an event, by rules (docs/controllers.md)
+#[derive(Clone)]
+pub struct ControllerOptions {
+    /// ntwk-tickets: a name on its PATH, or a path
+    pub tickets: String,
+    /// the rule that stops an agent whose ticket is done, and cleans its workspace, is on
+    pub cleanup: bool,
+}
+
 /// What to run
 pub struct Options {
     /// the app's files: its node's store is `home/node`
@@ -151,12 +160,14 @@ pub struct Options {
     /// (`ntwk-coordinator`, made if there's none yet). The node is still yours, and syncs as you.
     /// Not for a runner, which writes as itself
     pub as_coordinator: bool,
+    /// to be a controller, of the agents that whoever this signs as started. Not for a runner
+    pub controller: Option<ControllerOptions>,
 }
 
 impl Options {
     /// Not a runner, your keys, listed in [`default_peers_dir`]
     pub fn new(home: impl Into<PathBuf>, sync: String) -> Self {
-        Options { home: home.into(), keys: ntwk_host::default_keys(), sync, runner: None, peers_dir: Some(default_peers_dir()), as_coordinator: false }
+        Options { home: home.into(), keys: ntwk_host::default_keys(), sync, runner: None, peers_dir: Some(default_peers_dir()), as_coordinator: false, controller: None }
     }
 }
 
@@ -258,20 +269,26 @@ impl App {
         if opts.as_coordinator && opts.runner.is_some() {
             return Err("a runner writes as itself, not as the coordinator".to_string());
         }
+        if opts.controller.is_some() && opts.runner.is_some() {
+            return Err("a controller is an app of its own, not a runner's".to_string());
+        }
         let home = std::fs::canonicalize({
             std::fs::create_dir_all(&opts.home).map_err(|e| format!("{}: {e}", opts.home.display()))?;
             &opts.home
         })
         .map_err(|e| e.to_string())?;
         let listen = vec![opts.sync.clone()];
-        let runtime = runtime::start(&home, &opts.keys, listen.clone(), logs)?;
-        let root = runtime.spawn_root(&home, listen, opts.runner.is_some(), opts.runner.as_ref().is_some_and(|r| r.containers), opts.as_coordinator).await?;
+        let tickets = opts.controller.as_ref().map(|c| c.tickets.as_str());
+        let runtime = runtime::start(&home, &opts.keys, listen.clone(), tickets, logs)?;
+        let root = runtime.spawn_root(&home, listen, opts.runner.is_some(), opts.runner.as_ref().is_some_and(|r| r.containers), opts.as_coordinator, tickets).await?;
         let (name, socket, workspaces) = match &opts.runner {
             Some(r) => (r.name.clone(), r.socket.clone().unwrap_or_default(), r.workspaces.as_ref().map(|w| w.to_string_lossy().into_owned()).unwrap_or_default()),
             None => (String::new(), String::new(), String::new()),
         };
         let (at, sync, node) = (s(&home.to_string_lossy()), s(&opts.sync), s(ntwk_host::NODE_MANIFEST));
-        if opts.as_coordinator {
+        if let Some(c) = &opts.controller {
+            runtime::call(&root, "ntwk:agents/app.setup-as-controller", vec![at, sync, s(&c.tickets), Value::Bool(opts.as_coordinator), Value::Bool(c.cleanup), node]).await?;
+        } else if opts.as_coordinator {
             runtime::call(&root, "ntwk:agents/app.setup-as-coordinator", vec![at, sync, node]).await?;
         } else if let Some(r) = opts.runner.as_ref().filter(|r| r.containers) {
             let token = r.github_token.as_ref().map(|t| t.to_string_lossy().into_owned()).unwrap_or_default();

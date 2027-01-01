@@ -8,13 +8,16 @@
 
     # the same Rust as ntwk's
     nixpkgs.follows = "ntwk/nixpkgs";
+
+    # The controller goes by it: only the tests use it, with the ntwk it has itself
+    ntwk-tickets.url = "github:colinrozzi/ntwk-tickets";
   };
 
-  outputs = { nixpkgs, ntwk, ... }:
+  outputs = { nixpkgs, ntwk, ntwk-tickets, ... }:
     let
       inherit (nixpkgs) lib;
       eachSystem = f: lib.genAttrs (lib.attrNames ntwk.packages) (system:
-        f nixpkgs.legacyPackages.${system} ntwk.packages.${system});
+        f nixpkgs.legacyPackages.${system} ntwk.packages.${system} system);
 
       # What's wrong if Cargo.lock and flake.lock have different ntwks, or ""
       mismatch =
@@ -31,7 +34,7 @@
       vendored = lockFile: { inherit lockFile; allowBuiltinFetchGit = true; };
     in
     {
-      packages = eachSystem (pkgs: ntwkPkgs:
+      packages = eachSystem (pkgs: ntwkPkgs: _:
         let
           # One of the actors, built as build.sh does. The manifests are for the root, which has its
           # children's built in
@@ -39,7 +42,7 @@
             name = "ntwk-agents-${dir}";
             src = lib.fileset.toSource {
               root = ./.;
-              fileset = lib.fileset.unions [ (./. + "/${dir}") ./core/manifest.toml ./runner/manifest.toml ];
+              fileset = lib.fileset.unions [ (./. + "/${dir}") ./core/manifest.toml ./runner/manifest.toml ./controller/manifest.toml ];
             };
             sourceRoot = "source/${dir}";
             cargoDeps = pkgs.rustPlatform.importCargoLock (vendored (./. + "/${dir}/Cargo.lock"));
@@ -67,10 +70,11 @@
             mkdir $out
             cp ${wasm "app"}/agents_app.wasm $out/agents-app.wasm
             cp ${wasm "runner"}/agent_runner.wasm $out/agent-runner.wasm
+            cp ${wasm "controller"}/agent_controller.wasm $out/agent-controller.wasm
             cp ${wasms}/ntwk-node.wasm $out/
             cp ${ntwk}/node/manifest.toml $out/ntwk-node.toml
             ntwk-compose -o $out/agent-core.wasm ${wasm "core"}/agent_core.wasm \
-              ${wasm "rules"}/agent_rules.wasm ${wasms}/ntwk-sync.wasm ${wasms}/ntwk-causal.wasm ${wasms}/ntwk-client.wasm \
+              ${wasm "rules"}/agent_rules.wasm ${wasms}/ntwk-sync.wasm ${wasms}/ntwk-peers.wasm ${wasms}/ntwk-causal.wasm ${wasms}/ntwk-client.wasm \
               ${wasms}/ntwk-accepting.wasm
           '';
 
@@ -94,6 +98,7 @@
                 out_dir=target/wasm32-unknown-unknown/release
                 install -Dm644 ${app}/agents-app.wasm app/$out_dir/agents_app.wasm
                 install -Dm644 ${app}/agent-runner.wasm runner/$out_dir/agent_runner.wasm
+                install -Dm644 ${app}/agent-controller.wasm controller/$out_dir/agent_controller.wasm
                 install -Dm644 -t build ${app}/agent-core.wasm
               '';
               # the tests run tmux, and talk over loopback
@@ -108,8 +113,11 @@
           memory-test = import ./podman/memory-test.nix { inherit pkgs podman; };
         }));
 
-      # What build.sh and the tests need
-      devShells = eachSystem (pkgs: ntwkPkgs: {
+      # What build.sh needs, and the tests but one
+      devShells = eachSystem (pkgs: ntwkPkgs: system: rec {
+        # and what tests/controller.rs needs besides: the real ntwk-tickets
+        test = default.overrideAttrs { TICKETS_BIN = lib.getExe ntwk-tickets.packages.${system}.default; };
+
         default = pkgs.mkShell {
           packages = [ ntwkPkgs.ntwk-compose ] ++ (with pkgs; [ cargo rustc clippy rustfmt lld pkg-config jq ]);
           buildInputs = [ pkgs.openssl ] ++ lib.optional pkgs.stdenv.hostPlatform.isDarwin pkgs.libiconv;

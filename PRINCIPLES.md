@@ -157,6 +157,48 @@ agent outside a container uses your own file, so there Claude Code still asks yo
 
 *Decided in building, ticket t-fcbe5ca2b524.*
 
+## Whoever does the work says when it's done
+
+A ticket is an agent's unit of work, and the agent makes it done when it judges the work finished. That's how an agent
+ends.
+
+**Why:** Colin, 2027-01-01: "I'm thinking perhaps a ticket is the agents unit of work", and "I think it makes a lot of sense
+for the implementor of something to be the one to say when something is done".
+
+**So:** an agent's first message tells it to make its ticket done as its last act, signed by its runner. Nothing infers it
+from a merged PR, or from an agent being idle. This replaces "done is seen, not said" in docs/controllers.md.
+
+*Colin, 2027-01-01 (ticket t-7cd244e5249e).*
+
+## An agent whose ticket is done is cleaned up, and no other
+
+One rule, on the tickets ntwk: when a ticket goes to done, the agent it was given to is stopped, and its workspace cleaned.
+Never for a ticket that isn't done. A workspace with changes that aren't committed, or commits that aren't pushed, is kept, and a
+comment on the ticket says so. All it does is logged with why, and one switch turns it off.
+
+**Why:** Colin, 2027-01-01: "lets just do the cleanup for right now".
+
+**So:** it links no PRs, and doesn't need the git ntwk.
+
+*Scoped with Colin, 2027-01-01, as the coordinator passed it on (ticket t-7cd244e5249e). Only the quote is Colin's wording.*
+
+How it does that is *decided in building, ticket t-7cd244e5249e*:
+
+- **The controller is an app of its own**, not a part of each runner. The rules are in one place (docs/controllers.md), one is
+  enough for all runners, and turning it on or off touches no runner.
+- **It signs as you or as the coordinator, and has no key of its own.** Only whoever started an agent may stop it. A third key
+  would change what counts, on every node, to save running a second process.
+- **It waits for the end of the turn.** An agent makes its ticket done and then says what it did; stopping it at once
+  would cut that off.
+- **Done counts from when the agent was given the ticket**, by the link `agent:<id>` that handing it over writes. Else
+  handing out a ticket that was done before would end the new agent as it starts.
+- **It asks for the tickets when an agent's turn ends, and else every five minutes.** ntwk-tickets has no command that tells of
+  changes as they happen, and each look costs seconds of CPU. The fleet already tells when it's worth one.
+- **It keeps no state of its own.** What's still to do is read from the fleet and the tickets, and so is whether a ticket says already
+  that a workspace was kept, so one that's started again goes on, and says nothing twice.
+- **If the tickets may be out of date, it does nothing.** ntwk-tickets says so when it's alone, and a ticket may have been
+  opened again since.
+
 ## An agent's record has what it was started with
 
 An agent of a kind gets its defaults and its brief from a folder on its runner. The runner publishes what it read, the

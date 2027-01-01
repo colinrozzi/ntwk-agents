@@ -73,7 +73,7 @@ fn files(home: &Path) -> BTreeMap<String, Vec<u8>> {
 }
 
 async fn run(m: &(PathBuf, PathBuf), runner: Option<RunnerOptions>) -> App {
-    App::run(Options { home: m.0.clone(), keys: m.1.clone(), sync: ntwk_syncer::free_address().unwrap(), runner, peers_dir: None, as_coordinator: false }).await.unwrap()
+    App::run(Options { home: m.0.clone(), keys: m.1.clone(), sync: ntwk_syncer::free_address().unwrap(), runner, peers_dir: None, as_coordinator: false, controller: None }).await.unwrap()
 }
 
 async fn until(app: &App, name: &str, want: impl Fn(&Agent) -> bool) -> Agent {

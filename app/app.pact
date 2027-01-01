@@ -4,12 +4,13 @@
 //   agents-app
 //     ├── ntwk-node      (ntwk's node/manifest.toml)
 //     ├── agent-core     (core/manifest.toml): given the node
-//     └── agent-runner   (runner/manifest.toml), on a runner: given the core
+//     ├── agent-runner   (runner/manifest.toml), on a runner: given the core
+//     └── agent-controller (controller/manifest.toml), on a controller: given the core
 //
 // It monitors each child. When one ends, it starts it again, and what depends on it after it: a
-// new node means a new core, and a new core a new runner. If it can't, or has too often, it panics:
+// new node means a new core, and a new core a new runner or controller. If it can't, or has too often, it panics:
 // without one of them it isn't the app, and whoever keeps it up can start it afresh. It passes its
-// host's peer calls to whichever core is running, and its ticks to the runner too.
+// host's peer calls to whichever core is running, and its ticks to the runner or the controller too.
 
 variant spawn-failure {
     bad-manifest(string),
@@ -68,10 +69,14 @@ exports {
     // for an app that writes as the coordinator, and is no runner: its core signs what you'd write with
     // the key ntwk-coordinator, which its host has to have granted
     ntwk:agents/app.setup-as-coordinator: func(home: string, sync: string, node-manifest: string) -> result<string, string>,
+    // for a controller (controller/controller.pact), which is no runner: tickets is ntwk-tickets as it's run, which its
+    // host has to have granted running; as-coordinator, whether its core signs as above, and so whose agents it looks
+    // after; cleanup, whether that rule is on
+    ntwk:agents/app.setup-as-controller: func(home: string, sync: string, tickets: string, as-coordinator: bool, cleanup: bool, node-manifest: string) -> result<string, string>,
     // the core running now (a restart makes a new one)
     ntwk:agents/app.core: func() -> result<string, string>,
 
-    // passed to the core (and tick to the runner)
+    // passed to the core (and tick to the runner, or the controller)
     ntwk:agents/peers.add-peer: func(address: string) -> result<_, string>,
     ntwk:agents/peers.tick: func() -> result<_, string>,
     ntwk:agents/peers.status: func() -> result<string, string>,

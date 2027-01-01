@@ -1,0 +1,20 @@
+[package]
+name = "agent-controller"
+version = "0.1.0"
+edition = "2021"
+description = "The controller: does what follows from an event, by rules"
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+packr-guest = "0.26"
+theater-guest = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+# what ntwk-tickets prints
+serde_json = { version = "1", default-features = false, features = ["alloc"] }
+
+[profile.release]
+opt-level = "s"
+lto = true

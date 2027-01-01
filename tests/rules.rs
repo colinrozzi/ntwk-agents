@@ -73,7 +73,7 @@ impl Store {
             std::fs::write(node.join("events").join(id), file).unwrap();
         }
         std::fs::write(node.join("log"), order.iter().map(|i| self.0[*i].1.as_str()).collect::<String>()).unwrap();
-        App::run(Options { home: home.into(), keys, sync: ntwk_syncer::free_address().unwrap(), runner: None, peers_dir: None, as_coordinator: false }).await.unwrap()
+        App::run(Options { home: home.into(), keys, sync: ntwk_syncer::free_address().unwrap(), runner: None, peers_dir: None, as_coordinator: false, controller: None }).await.unwrap()
     }
 
     /// What an app makes of these, once it has read them all: the runners, and the agents by name. It's
@@ -306,7 +306,7 @@ async fn again(from: &Path, keep: usize, want: usize) -> tempfile::TempDir {
     }
     let log = std::fs::read_to_string(from.join("node/log")).unwrap();
     std::fs::write(node.join("log"), log.lines().take(keep).map(|l| format!("{l}\n")).collect::<String>()).unwrap();
-    let app = App::run(Options { home: home.path().into(), keys: from.join("keys"), sync: ntwk_syncer::free_address().unwrap(), runner: None, peers_dir: None, as_coordinator: false }).await.unwrap();
+    let app = App::run(Options { home: home.path().into(), keys: from.join("keys"), sync: ntwk_syncer::free_address().unwrap(), runner: None, peers_dir: None, as_coordinator: false, controller: None }).await.unwrap();
     app.caught_up().await.unwrap();
     // no more than that comes, either
     tokio::time::sleep(Duration::from_millis(500)).await;
