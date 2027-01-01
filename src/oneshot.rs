@@ -13,7 +13,7 @@ use ntwk_agents::target::{At, Target};
 use ntwk_agents::{Agent, App, Options, Runner, Start, UNLISTED};
 
 use crate::ticket::Tickets;
-use crate::{spares, there, USAGE};
+use crate::{failing, failing_controllers, spares, there, USAGE};
 
 pub const COMMANDS: [&str; 5] = ["runners", "ls", "work", "resume", "stop"];
 
@@ -327,9 +327,14 @@ async fn runners(app: &App, json: bool) -> Result<(), String> {
 }
 
 async fn ls(app: &App, json: bool) -> Result<(), String> {
-    let agents = app.agents().await?;
+    let mut agents = app.agents().await?;
+    let failing = failing_controllers();
     if json {
+        agents.extend(failing.into_iter().map(failing::as_agent));
         return print_json(&agents);
+    }
+    for f in &failing {
+        println!("{}", failing::describe(f));
     }
     for a in agents {
         println!("{}  {:<16} {:<11} {}  {}", &a.id[..12], a.name, a.run, where_(&a), describe(&a));
@@ -350,7 +355,7 @@ fn attach(a: &Agent) -> String {
     format!("tmux {socket}attach -t {}", a.session)
 }
 
-fn now() -> u64 {
+pub fn now() -> u64 {
     std::time::SystemTime::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs())
 }
 

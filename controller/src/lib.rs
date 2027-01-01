@@ -28,7 +28,7 @@ fn p_run(spec: Value, input: Vec<u8>, timeout_ms: Value) -> Value;
 
 /// How many ticks (of two seconds) until the tickets are asked for again, if no agent's turn ends before that
 const EVERY: u32 = 150;
-/// And after they couldn't be read, or an agent couldn't be acted on
+/// And until anything is tried again, after they couldn't be read, or an agent couldn't be acted on
 const AGAIN: u32 = 15;
 /// How long ntwk-tickets may take over a command, in seconds
 const PATIENCE: u64 = 40;
@@ -44,6 +44,15 @@ struct State {
     asked_for: BTreeMap<String, Todo>,
     /// ticks until they're asked for again whatever happens
     wait: u32,
+    /// the last time it did all there was to do. Not so before the first time
+    works: bool,
+    /// how many times in a row it couldn't, and why the last time
+    failures: u32,
+    error: String,
+    /// ticks until it's tried again
+    pause: u32,
+    /// the first that went wrong with the agents of this queue
+    fault: Option<String>,
     /// agents whose tickets are done, to be seen to, one each tick
     queue: Vec<String>,
     /// agents whose ticket says that their workspace was kept
@@ -146,7 +155,12 @@ fn tickets(command: &str, args: &[&str]) -> Result<String, String> {
     let timeout = Value::Option { inner_type: ValueType::U64, value: Some(Box::new(Value::U64((PATIENCE + 5) * 1000))) };
     let out = match p_run(spec, Vec::new(), timeout) {
         Value::Result { value: Ok(v), .. } => *v,
-        Value::Result { value: Err(e), .. } => return Err(format!("{}: {:?}", program, e)),
+        Value::Result { value: Err(e), .. } => {
+            return Err(match *e {
+                Value::String(m) => format!("ntwk-tickets {}: {}", command, m),
+                other => format!("ntwk-tickets {}: {:?}", command, other),
+            })
+        }
         other => other,
     };
     let code = match field(&out, "status").and_then(|st| field(st, "exit-code")) {
@@ -211,13 +225,21 @@ fn mine(agents: &Value) -> Result<Vec<&Value>, String> {
     Ok(mine)
 }
 
-fn cleanup() -> Result<(), String> {
+/// Do the next step; answers whether that was the last there was to do, with all of it done
+fn cleanup() -> Result<bool, String> {
     // at a start, the core has a part of what its node holds
     if !matches!(call("has-read", vec![])?, Value::Bool(true)) {
-        return Ok(());
+        return Ok(false);
     }
     if let Some(id) = STATE.with_mut(|st| st.queue.pop()) {
-        return see_to(&id);
+        // one that can't be seen to doesn't keep the others waiting
+        if let Err(e) = see_to(&id) {
+            log(format!("cleanup: {}: {}", short(&id), e));
+            STATE.with_mut(|st| {
+                st.fault.get_or_insert(e);
+            });
+        }
+        return over();
     }
     let agents = call("agents", vec![])?;
     let mine = mine(&agents)?;
@@ -227,31 +249,31 @@ fn cleanup() -> Result<(), String> {
         // one that's no longer there (it works again, say) is no reason to ask
         let new = now.iter().any(|(id, t)| st.asked_for.get(id) != Some(t));
         st.asked_for.retain(|id, t| now.get(id) == Some(t));
-        !now.is_empty() && (new || st.wait == 0)
+        // with no agent to ask for, it's still to be known whether it could: at a start, and after a failure
+        !st.works || !now.is_empty() && (new || st.wait == 0)
     });
     if !ask {
-        return Ok(());
+        return Ok(false);
     }
-    // set before asking, so one that fails is tried again later, and not at every tick
-    STATE.with_mut(|st| (st.asked_for, st.wait) = (now.clone(), AGAIN));
+    STATE.with_mut(|st| st.asked_for = now.clone());
     let done = ticket::ids(&tickets("ls", &["--json", "--status", "done"])?)?;
     STATE.with_mut(|st| {
         st.wait = EVERY;
         st.queue = mine.iter().filter(|a| now.contains_key(&text(a, "id")) && done.contains(&text(a, "for"))).map(|a| text(a, "id")).collect();
     });
-    Ok(())
+    over()
+}
+
+/// Whether every agent in the queue has been seen to; an error if one couldn't be
+fn over() -> Result<bool, String> {
+    STATE.with_mut(|st| match st.queue.is_empty() {
+        false => Ok(false),
+        true => st.fault.take().map_or(Ok(true), Err),
+    })
 }
 
 /// Do what's next for an agent, if its ticket is done for it
 fn see_to(id: &str) -> Result<(), String> {
-    let r = see_to_it(id);
-    if r.is_err() {
-        STATE.with_mut(|st| st.wait = st.wait.min(AGAIN));
-    }
-    r
-}
-
-fn see_to_it(id: &str) -> Result<(), String> {
     let find = || Ok::<_, String>(items(&call("agents", vec![])?).iter().find(|a| text(a, "id") == id).cloned());
     let Some(a) = find()? else { return Ok(()) };
     let t = format!("t-{}", short(&text(&a, "for")));
@@ -308,19 +330,50 @@ fn init(_config: Value) -> Value {
 
 #[export(name = "ntwk:agents/controller.setup")]
 fn setup(core: String, tickets: String, as_coordinator: bool, cleanup: bool) -> Value {
-    STATE.set(State { core, tickets, as_coordinator, cleanup, ..State::default() });
+    // switched off, there's nothing it can't do
+    STATE.set(State { core, tickets, as_coordinator, cleanup, works: !cleanup, ..State::default() });
     log(format!("cleanup: {}", if cleanup { "on. An agent whose ticket is done is stopped, and its workspace cleaned" } else { "off" }));
     unit(Ok(()))
 }
 
 #[export(name = "ntwk:agents/controller.tick")]
 fn tick() -> Value {
-    if STATE.is_set() && STATE.with(|st| st.cleanup) {
-        if let Err(e) = cleanup() {
-            log(format!("cleanup: nothing done, and it's tried again: {}", e));
+    if !STATE.is_set() || !STATE.with(|st| st.cleanup) {
+        return unit(Ok(()));
+    }
+    let paused = STATE.with_mut(|st| {
+        st.pause = st.pause.saturating_sub(1);
+        st.pause > 0
+    });
+    if paused {
+        return unit(Ok(()));
+    }
+    match cleanup() {
+        Ok(false) => {}
+        Ok(true) => STATE.with_mut(|st| (st.works, st.failures) = (true, 0)),
+        Err(e) => {
+            let n = STATE.with_mut(|st| {
+                (st.works, st.failures, st.pause) = (false, st.failures + 1, AGAIN);
+                st.error = e.clone();
+                st.failures
+            });
+            log(format!("cleanup: failed ({} in a row), and it's tried again: {}", n, e));
         }
     }
     unit(Ok(()))
+}
+
+#[export(name = "ntwk:agents/controller.standing")]
+fn standing() -> Value {
+    let (works, failures, error) = if STATE.is_set() { STATE.with(|st| (st.works, st.failures, st.error.clone())) } else { Default::default() };
+    Value::Record {
+        type_name: "standing".to_string(),
+        fields: vec![
+            ("works".to_string(), Value::Bool(works)),
+            ("failures".to_string(), Value::U32(failures)),
+            ("error".to_string(), Value::String(error)),
+        ],
+    }
 }
 
 #[export(name = "theater:simple/process-client.on-output")]

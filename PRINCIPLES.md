@@ -273,3 +273,20 @@ itself goes before what the kind does. A kind that isn't there, or that says som
 as the reason: it's never started as something else.
 
 *The folder: Colin, 2027-01-01 (ticket t-8519c9b42d0c). The event: decided in building, the same ticket.*
+
+## What can't do its job says so where people look
+
+A controller that fails shows in `ntwk-agents ls`, from the first failure until it works again. After ten in a row it exits, as
+failed. A line in a log tells nobody.
+
+**Why:** on 2027-01-01 the controller's ntwk-tickets was gone, and for 8 hours it logged that every 30 seconds, while systemd had
+it as active.
+
+**So:** something that runs by itself and retries has to have a place where its failure is seen, and an end to its retrying. It's
+tried once at the start too, so one that's set up wrong shows at once, and not when it's first needed.
+
+It's said in a file in the controller's home, not in the fleet. It isn't about an agent, and what the rules accept would need a
+new kind of event and a new version of them, on every node. A file can also be written when it's the node that fails. The cost: only `ls` on the
+controller's machine shows it. If controllers come to run where nobody runs `ls`, it belongs in the fleet.
+
+*Decided in building, ticket t-7acc8afae206.*

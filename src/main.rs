@@ -4,9 +4,10 @@
 //!   ntwk-agents runner [--name <name>] [--workspaces <dir>] [--socket <path>]
 //!                                         run the agents started on this runner, in tmux; their
 //!                                         workspaces go in <dir>, else beside their repos, in .agents
-//!   ntwk-agents controller [--cleanup on|off] [--as coordinator]
+//!   ntwk-agents controller [--cleanup on|off] [--as coordinator] [--give-up <failures>]
 //!                                         do what follows from an event, by rules: an agent whose ticket is done is
-//!                                         stopped, and its workspace cleaned
+//!                                         stopped, and its workspace cleaned. If it can't, `ls` says so, and it
+//!                                         ends after a while (failing.rs)
 //!   ntwk-agents <command> ...             do one thing, and exit once a runner has (oneshot.rs)
 //!
 //! Each keeps its node in `$NTWK_AGENTS_HOME`, or `~/.local/share/ntwk-agents/<runner|controller>`. A home
@@ -17,14 +18,15 @@
 //! the same key they sync every agent: one started here shows up at the runner, and its status back
 //! here.
 
+mod failing;
 mod oneshot;
 mod ticket;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use ntwk_agents::{App, ControllerOptions, Options, RunnerOptions, UNLISTED};
+use ntwk_agents::{App, ControllerOptions, Options, RunnerOptions, Standing, UNLISTED};
 
 const USAGE: &str = "usage: ntwk-agents <command>: one of these, which waits until a runner has done it
          work [--kind <kind>] [--ticket <ticket>] [--name <name>] [--runner <runner>] [--read <dir>]... [--host] [--model <model>] <target>... [\"<prompt>\"]
@@ -40,11 +42,13 @@ const USAGE: &str = "usage: ntwk-agents <command>: one of these, which waits unt
                                              --socket: tmux's, else $XDG_RUNTIME_DIR/tmux-<uid>/default.
                                              Where repos are, and what containers are made with:
                                              ~/.config/ntwk-agents/runner.toml
-         controller [--cleanup on|off] [--as coordinator]
+         controller [--cleanup on|off] [--as coordinator] [--give-up <failures>]
                                              stop an agent once its ticket is done, and clean its
                                              workspace (kept, and said on the ticket, if that loses work);
                                              --cleanup off: doesn't (on); --as coordinator: for the agents
-                                             the coordinator started, not yours
+                                             the coordinator started, not yours; --give-up: if it can't
+                                             do that, it exits 1 after this many times in a row, half a
+                                             minute apart (10)
        work:
          <target>   a repo, by its name on the runner (theater) or its path there, from / or ~/
                     (~/work/theater); from a base, theater@main; or at a PR's head, theater#12
@@ -98,7 +102,7 @@ async fn main() -> ExitCode {
             Err(e) => Err(e),
         },
         ["controller", rest @ ..] => match controller_args(rest) {
-            Ok((options, as_coordinator)) => controller(options, as_coordinator).await,
+            Ok((options, as_coordinator, give_up)) => controller(options, as_coordinator, give_up).await,
             Err(e) => Err(e),
         },
         [command, rest @ ..] if oneshot::COMMANDS.contains(command) => return oneshot::main(command, rest).await,
@@ -137,39 +141,84 @@ async fn runner(options: RunnerOptions) -> Result<(), String> {
 
 // ── the controller ──────────────────────────────────────────────────────────
 
-/// Its options, and whether it signs as the coordinator
-fn controller_args(args: &[&str]) -> Result<(ControllerOptions, bool), String> {
+/// How many times in a row it may fail, half a minute apart, before it gives up: about five minutes
+const GIVE_UP: u32 = 10;
+
+/// Its options, whether it signs as the coordinator, and when it gives up
+fn controller_args(args: &[&str]) -> Result<(ControllerOptions, bool, u32), String> {
+    let mut give_up = GIVE_UP;
     let (mut o, mut as_coordinator) = (ControllerOptions { tickets: ticket::program().to_string_lossy().into_owned(), cleanup: true }, false);
     for pair in args.chunks(2) {
         match pair {
             ["--cleanup", on @ ("on" | "off")] => o.cleanup = *on == "on",
             ["--cleanup", ..] => return Err(format!("--cleanup is on or off\n{USAGE}")),
             ["--as", "coordinator"] => as_coordinator = true,
+            ["--give-up", n] => give_up = n.parse().ok().filter(|n| *n > 0).ok_or(format!("--give-up is a number of failures, not {n}\n{USAGE}"))?,
             _ => return Err(format!("controller has no option {}\n{USAGE}", pair.join(" "))),
         }
     }
-    Ok((o, as_coordinator))
+    Ok((o, as_coordinator, give_up))
 }
 
-async fn controller(options: ControllerOptions, as_coordinator: bool) -> Result<(), String> {
-    // one for each that agents are started by: both may be up
-    let home = home(if as_coordinator { "controller-coordinator" } else { "controller" });
+/// The controllers, by their homes' names: one for each that agents are started by, as both may be up
+const CONTROLLERS: [&str; 2] = ["controller", "controller-coordinator"];
+
+/// The controllers of this machine that can't do their job
+fn failing_controllers() -> Vec<failing::Failing> {
+    let mut homes = CONTROLLERS.map(home).to_vec();
+    // $NTWK_AGENTS_HOME is either's
+    homes.dedup();
+    homes.iter().filter_map(|h| failing::read(h)).collect()
+}
+
+async fn controller(options: ControllerOptions, as_coordinator: bool, give_up: u32) -> Result<(), String> {
+    let name = CONTROLLERS[as_coordinator as usize];
+    let home = home(name);
+    match run_controller(options, as_coordinator, give_up, name, &home).await {
+        Ok(None) => Ok(()),
+        Ok(Some(why)) => Err(why),
+        // there's no controller to ask how it stands, when its node doesn't start, say. If that's because another
+        // has this home, that one puts it right within a second
+        Err(e) => {
+            note_standing(&home, name, &Standing { works: false, failures: 1, error: e.clone() });
+            Err(e)
+        }
+    }
+}
+
+/// Have `ls` tell how a controller stands
+fn note_standing(home: &Path, name: &str, is: &Standing) {
+    if let Err(e) = failing::write(home, name, oneshot::now(), is) {
+        eprintln!("ntwk-agents controller: `ls` can't tell how it stands: {e}");
+    }
+}
+
+/// Run it until ctrl-c (none), or until it gives up: why, which `ls` has by then. An error: the app didn't start, or
+/// has stopped
+async fn run_controller(options: ControllerOptions, as_coordinator: bool, give_up: u32, name: &str, home: &Path) -> Result<Option<String>, String> {
     // unlisted: a command that finds only this up should say that no runner is
-    let app = App::run(Options { controller: Some(options), as_coordinator, ..Options::new(&home, UNLISTED.to_string()) }).await?;
+    let app = App::run(Options { controller: Some(options), as_coordinator, ..Options::new(home, UNLISTED.to_string()) }).await?;
     println!("ntwk-agents controller: for the agents that {} started", &app.writer()[..16]);
     println!("  data in {}; ctrl-c to stop", home.display());
-    let gone = async {
+    let over = async {
         // the root starts its actors again if they end: it's over only if it can't
         let mut misses = 0;
         while misses < 5 {
             tokio::time::sleep(Duration::from_secs(1)).await;
             misses = if app.core().await.is_ok() { 0 } else { misses + 1 };
+            // no answer: it's being started again
+            let Ok(is) = app.controller_standing().await else { continue };
+            note_standing(home, name, &is);
+            if is.failures >= give_up {
+                return Ok(Some(format!("the controller gives up, as it failed {} times in a row: {}", is.failures, is.error)));
+            }
         }
+        Err("the app has stopped".to_string())
     };
     tokio::select! {
-        r = tokio::signal::ctrl_c() => r.map_err(|e| e.to_string()),
+        r = tokio::signal::ctrl_c() => r.map(|()| None).map_err(|e| e.to_string()),
         // whoever keeps it up can start it again
-        _ = gone => Err("the app has stopped".to_string()),
+        r = over => r,
     }
 }
 

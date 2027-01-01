@@ -24,7 +24,7 @@ pub fn default_peers_dir() -> PathBuf {
 }
 
 /// An agent, as every node of mine sees it
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 pub struct Agent {
     pub id: String,
     /// the id it had before it was moved here from the format before this one, or empty: a name for it too, and
@@ -149,6 +149,17 @@ pub struct ControllerOptions {
     pub tickets: String,
     /// the rule that stops an agent whose ticket is done, and cleans its workspace, is on
     pub cleanup: bool,
+}
+
+/// Whether a controller can do its job
+#[derive(Debug, Clone, PartialEq)]
+pub struct Standing {
+    /// the last time, it did all there was to do. Before the first time it isn't so, with no failures either
+    pub works: bool,
+    /// how many times in a row it couldn't, half a minute apart
+    pub failures: u32,
+    /// why, the last time
+    pub error: String,
 }
 
 /// What to run
@@ -469,6 +480,12 @@ impl App {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+    }
+
+    /// How its controller stands, if it's one
+    pub async fn controller_standing(&self) -> Result<Standing, String> {
+        let v = runtime::call(&self.root, "ntwk:agents/app.controller-standing", vec![]).await?;
+        Ok(Standing { works: matches!(field(&v, "works"), Some(Value::Bool(true))), failures: number(field(&v, "failures")), error: string(field(&v, "error")) })
     }
 
     pub async fn status(&self) -> Result<String, String> {
