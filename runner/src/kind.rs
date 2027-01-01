@@ -1,10 +1,12 @@
-//! A kind of agent: a folder on this machine, `~/.config/ntwk-agents/kinds/<name>/`, with
+//! A kind of agent: a folder on this machine, `<kinds>/<name>/` (`~/.config/ntwk-agents/kinds`, as
+//! `ntwk-agents runner` has it), with
 //!
 //! - `kind.toml`, its defaults: `container` (true or false), `model` and `reads` (folders). Each may be
 //!   left out, and so may the file
 //! - `brief.md`, what an agent of this kind is told before anything else
 //!
-//! What an agent's start says itself goes before what its kind does.
+//! The folder of kinds is the runner's filesystem grant, to read only. What an agent's start says itself
+//! goes before what its kind does.
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -13,10 +15,7 @@ use packr_guest::Value;
 use sha2::{Digest, Sha256};
 use toml::{Table, Value as Toml};
 
-use crate::{call, field, git, here, is_dir, run, s, strs, text};
-
-/// Where kinds are
-const KINDS: &str = "~/.config/ntwk-agents/kinds";
+use crate::{bytes, call, field, fs_exists, fs_read, s, text, STATE};
 
 /// What a kind.toml says
 #[derive(Default)]
@@ -48,16 +47,25 @@ fn defaults(toml: &str) -> Result<Defaults, String> {
     Ok(d)
 }
 
-/// A file's text. An actor can't read this machine's files, but git runs an alias that can
-fn read(path: &str) -> Result<String, String> {
-    match git("/", &["-c", "alias.text=!cat --", "text", path])? {
-        (0, out, _) => Ok(out),
-        (_, _, e) => Err(format!("couldn't read {path}: {e}")),
+/// What a filesystem call said, or why it couldn't
+fn said(path: &str, answer: Value) -> Result<Value, String> {
+    match answer {
+        Value::Result { value: Ok(v), .. } => Ok(*v),
+        Value::Result { value: Err(e), .. } => Err(match *e {
+            Value::Variant { payload, .. } if !payload.is_empty() => text(payload.first()),
+            other => format!("{path}: {other:?}"),
+        }),
+        other => Err(format!("{path}: {other:?}")),
     }
 }
 
-fn is_there(path: &str) -> bool {
-    matches!(run("test", strs(&["-e", path])), Ok((0, _)))
+/// A file of the kinds', from their folder
+fn read(path: &str) -> Result<Vec<u8>, String> {
+    said(path, fs_read(path.to_string())).map(|v| bytes(Some(&v)))
+}
+
+fn is_there(path: &str) -> Result<bool, String> {
+    said(path, fs_exists(path.to_string())).map(|v| matches!(v, Value::Bool(true)))
 }
 
 /// Read an agent's kind, and publish what it gets of it: its brief, and what holds for it
@@ -67,13 +75,24 @@ pub fn brief(a: &Value, id: &str) -> Result<(), String> {
     if !kind.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
         return Err(format!("a kind is a folder's name, not {kind}"));
     }
-    let dir = format!("{}/{kind}", here(KINDS));
-    if !is_dir(&dir) {
-        return Err(format!("no kind {kind}: there's no {dir} on its runner"));
+    let kinds = STATE.with(|st| st.kinds.clone());
+    if kinds.is_empty() {
+        return Err(format!("no kind {kind}: its runner wasn't told where its kinds are"));
     }
-    let toml = format!("{dir}/kind.toml");
-    let d = if is_there(&toml) { defaults(&read(&toml)?).map_err(|e| format!("{toml}: {e}"))? } else { Defaults::default() };
-    let brief = read(&format!("{dir}/brief.md"))?;
+    if !is_there(&kind)? {
+        return Err(format!("no kind {kind}: there's no {kinds}/{kind} on its runner"));
+    }
+    let wrong = |e: String| format!("in {kinds}: {e}");
+    let toml = format!("{kind}/kind.toml");
+    let d = if is_there(&toml).map_err(wrong)? {
+        let says = String::from_utf8(read(&toml).map_err(wrong)?).map_err(|_| wrong(format!("{toml}: it isn't text")))?;
+        defaults(&says).map_err(|e| wrong(format!("{toml}: {e}")))?
+    } else {
+        Defaults::default()
+    };
+    let file = read(&format!("{kind}/brief.md")).map_err(wrong)?;
+    let sum: String = Sha256::digest(&file).iter().map(|b| format!("{b:02x}")).collect();
+    let brief = String::from_utf8_lossy(&file);
 
     let own = |name: &str, kinds: String| Some(text(field(a, name))).filter(|x| !x.is_empty()).unwrap_or(kinds);
     let within = own("within", if d.container { "container" } else { "" }.to_string());
@@ -82,6 +101,5 @@ pub fn brief(a: &Value, id: &str) -> Result<(), String> {
     // elsewhere it can read what you can
     let reads = if !contained { Vec::new() } else if said.is_empty() { d.reads } else { said };
     let reads = Value::List { elem_type: packr_guest::ValueType::String, items: reads.into_iter().map(Value::String).collect() };
-    let sum: String = Sha256::digest(brief.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
     call("briefed", [s(id), s(&sum), s(&brief), s(if contained { "container" } else { "" }), reads, s(&own("model", d.model))].into()).map(|_| ()).map_err(|e| format!("its kind {kind}: {e}"))
 }

@@ -13,13 +13,15 @@
 //!   └── agent-controller      controller/manifest.toml (on a controller)
 //! ```
 //!
-//! and nothing in it reaches further than the root's grant below: the files under `home`, your
+//! and nothing in it reaches further than the root's grant below: the files under `home` (on a runner with
+//! kinds, under the folder that has both those and `home` in it, often yours: a grant has one path. The root reads
+//! none, its node gets only its store, the runner only the kinds, to read, and the others are denied any), your
 //! key `ntwk-me`, its node's own `ntwk-node-*` (and on a runner its key `ntwk-runner`, and running tmux,
 //! test, git and rmdir, and ntwk-agents-podman if it may run agents in containers; on a controller, ntwk-tickets), listening on
 //! where it syncs (and connecting anywhere: peers), and spawning children of the packages built in
 //! here, and only those.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use ntwk_host::theater;
@@ -80,11 +82,11 @@ pub struct Runtime {
 /// its actors log goes to stdout
 ///
 /// - self, rpc, message-server (`router`), random, lifecycle (watching children)
-/// - filesystem, rooted at `home`; keys, from the folder `keys`
+/// - filesystem, rooted at `files`, which is `home` or has it in it; keys, from the folder `keys`
 /// - tcp: listening on `listen` only, connecting anywhere
 /// - process: tmux, test, git, rmdir and ntwk-agents-podman only, and for a controller `tickets`
 /// - runtime: spawning children, of the built-in packages ntwk-node, agent-core, agent-runner and agent-controller
-pub fn start(home: &Path, keys: &Path, listen: Vec<String>, tickets: Option<&str>, logs: bool) -> Result<Runtime, String> {
+pub fn start(home: &Path, files: &Path, keys: &Path, listen: Vec<String>, tickets: Option<&str>, logs: bool) -> Result<Runtime, String> {
     for p in [home.to_path_buf(), home.join("node"), keys.to_path_buf()] {
         std::fs::create_dir_all(&p).map_err(|e| format!("{}: {e}", p.display()))?;
     }
@@ -96,7 +98,7 @@ pub fn start(home: &Path, keys: &Path, listen: Vec<String>, tickets: Option<&str
     registry.register(MessageServerHandler::new(None, router.clone()));
     registry.register(RandomHandler::new(RandomHandlerConfig::default()));
     registry.register(LifecycleHandler::new(tx.clone()));
-    registry.register(FileSystemHandler::new(FileSystemHandlerConfig { path: Some(home.to_path_buf()), new_dir: None, allowed_commands: None }, None));
+    registry.register(FileSystemHandler::new(FileSystemHandlerConfig { path: Some(files.to_path_buf()), new_dir: None, allowed_commands: None }, None));
     registry.register(KeysHandler::new(KeysHandlerConfig { dir: Some(keys.to_path_buf()) }));
     registry.register(TcpHandler::new(TcpHandlerConfig { allowed_listen: Some(listen), allowed_connect: None, ..Default::default() }));
     registry.register(ProcessHandler::new(running(&[runner_programs(true), tickets.into_iter().collect()].concat())));
@@ -130,11 +132,11 @@ struct Tcp {
 }
 
 impl Runtime {
-    /// Spawn the root actor with the app's grant: `home`'s files, your key, listening on `listen`,
+    /// Spawn the root actor with the app's grant: the files in `files`, your key, listening on `listen`,
     /// and spawning children; and to be a runner, its key and running tmux (and with `containers`,
     /// what makes those);
     /// or to write as the coordinator, its key; or to be a controller, running `tickets`, which is ntwk-tickets
-    pub async fn spawn_root(&self, home: &Path, listen: Vec<String>, runner: bool, containers: bool, as_coordinator: bool, tickets: Option<&str>) -> Result<ActorHandle, String> {
+    pub async fn spawn_root(&self, files: &Path, listen: Vec<String>, runner: bool, containers: bool, as_coordinator: bool, tickets: Option<&str>) -> Result<ActorHandle, String> {
         // and the key its node makes for itself, which has a name only once it has: ntwk docs/NODE-KEYS.md
         let mut keys = vec!["ntwk-me".to_string(), "ntwk-node-*".to_string()];
         if runner {
@@ -150,7 +152,7 @@ impl Runtime {
             HandlerConfig::unit("random"),
             HandlerConfig::unit("lifecycle"),
             HandlerConfig::unit("runtime"),
-            HandlerConfig::new("filesystem", FileSystemHandlerConfig { path: Some(PathBuf::from(home)), new_dir: None, allowed_commands: None }),
+            HandlerConfig::new("filesystem", FileSystemHandlerConfig { path: Some(files.to_path_buf()), new_dir: None, allowed_commands: None }),
             HandlerConfig::new("keys", Keys { keys }),
             HandlerConfig::new("tcp", Tcp { allowed_listen: listen }),
         ];

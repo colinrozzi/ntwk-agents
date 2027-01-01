@@ -53,11 +53,6 @@ fn stand_in_claude() {
         std::fs::write(bin.join("claude"), "#!/bin/sh\nprintf '%s\\n' \"$@\" > claude-args\nexec sleep 300\n").unwrap();
         std::fs::set_permissions(bin.join("claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
         std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()));
-        // and a home, as that's where the runner has its kinds
-        let home = bin.parent().unwrap().join("home");
-        let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(&home).unwrap();
-        std::env::set_var("HOME", &home);
     });
 }
 
@@ -90,7 +85,7 @@ impl World {
             home: self.at(&format!("runner-{name}")),
             keys: self.at(keys),
             sync: ntwk_syncer::free_address().unwrap(),
-            runner: Some(RunnerOptions { name: name.into(), socket: Some(self.socket.clone()), ..RunnerOptions::default() }),
+            runner: Some(RunnerOptions { name: name.into(), socket: Some(self.socket.clone()), kinds: Some(self.at("kinds")), ..RunnerOptions::default() }),
             peers_dir: Some(self.at("peers/agents")),
             as_coordinator: false,
             controller: None,
@@ -480,9 +475,9 @@ async fn a_ticket_that_cannot_be_handed_over_starts_no_agent() {
 
 // ── kinds ───────────────────────────────────────────────────────────────────
 
-/// Make a kind on the runner, which runs in this process
-fn kind(name: &str, files: &[(&str, &str)]) -> PathBuf {
-    let dir = PathBuf::from(std::env::var("HOME").unwrap()).join(".config/ntwk-agents/kinds").join(name);
+/// Make a kind on the runner
+fn kind(w: &World, name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let dir = w.at("kinds").join(name);
     std::fs::create_dir_all(&dir).unwrap();
     for (file, text) in files {
         std::fs::write(dir.join(file), text).unwrap();
@@ -507,7 +502,7 @@ async fn an_agent_of_a_kind_has_its_brief_first_and_its_defaults() {
     let w = World::new("kind");
     let r = w.runner().await;
     let one = repo(&w.at("src/one"));
-    let dir = kind("builder", &[("kind.toml", "# what it runs as\nmodel = \"opus\"\ncontainer = false\nreads = [\"~/notes\"]\n"), ("brief.md", "You build: \"it\" all;\n\nin $HOME.\n")]);
+    let dir = kind(&w, "builder", &[("kind.toml", "# what it runs as\nmodel = \"opus\"\ncontainer = false\nreads = [\"~/notes\"]\n"), ("brief.md", "You build: \"it\" all;\n\nin $HOME.\n")]);
 
     // from a folder with another home: the kind is the runner's
     let o = finish(w.command(&["work", "--timeout", "300", "--kind", "builder", "maker", &one, "fix", "it"]).env("HOME", "/Users/me").spawn().unwrap()).await;
@@ -547,17 +542,21 @@ async fn a_kind_that_is_not_there_or_says_something_wrong_is_an_error() {
     let w = World::new("nokind");
     let _r = w.runner().await;
     let one = repo(&w.at("src/one"));
-    kind("briefless", &[("kind.toml", "")]);
-    kind("misspelled", &[("kind.toml", "contianer = true\n"), ("brief.md", "x")]);
-    kind("mistyped", &[("kind.toml", "container = \"yes\"\n"), ("brief.md", "x")]);
-    kind("broken", &[("kind.toml", "container = \n"), ("brief.md", "x")]);
-    kind("astray", &[("kind.toml", "container = true\nreads = [\"notes\"]\n"), ("brief.md", "x")]);
+    kind(&w, "briefless", &[("kind.toml", "")]);
+    kind(&w, "misspelled", &[("kind.toml", "contianer = true\n"), ("brief.md", "x")]);
+    kind(&w, "mistyped", &[("kind.toml", "container = \"yes\"\n"), ("brief.md", "x")]);
+    kind(&w, "broken", &[("kind.toml", "container = \n"), ("brief.md", "x")]);
+    kind(&w, "astray", &[("kind.toml", "container = true\nreads = [\"notes\"]\n"), ("brief.md", "x")]);
+    std::fs::write(w.at("secret"), "x").unwrap();
+    std::os::unix::fs::symlink(w.at("secret"), kind(&w, "linked", &[]).join("brief.md")).unwrap();
     for (kind, says) in [
         ("nosuch", "ended: no kind nosuch: there's no "),
-        ("briefless", "/briefless/brief.md: "),
-        ("misspelled", "/misspelled/kind.toml: there's no contianer"),
-        ("mistyped", "/mistyped/kind.toml: container is true or false"),
-        ("broken", "/broken/kind.toml: TOML parse error"),
+        ("briefless", "briefless/brief.md: "),
+        ("misspelled", "misspelled/kind.toml: there's no contianer"),
+        ("mistyped", "mistyped/kind.toml: container is true or false"),
+        ("broken", "broken/kind.toml: TOML parse error"),
+        // a grant on the folder of kinds isn't one on what a link there leads to
+        ("linked", "brief.md' escapes the sandbox root via a symlink"),
         ("astray", "a folder to read is a full path"),
         ("../kinds/broken", "a kind is a folder's name"),
     ] {

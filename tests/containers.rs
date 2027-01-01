@@ -116,7 +116,7 @@ struct World {
 }
 
 async fn app(dir: &Path) -> (App, String) {
-    let options = RunnerOptions { name: "test".into(), socket: Some(dir.join("tmux").to_string_lossy().into_owned()), workspaces: None, containers: true, github_token: Some(dir.join("token")) };
+    let options = RunnerOptions { name: "test".into(), socket: Some(dir.join("tmux").to_string_lossy().into_owned()), workspaces: None, containers: true, github_token: Some(dir.join("token")), kinds: Some(dir.join("kinds")) };
     let app = App::run(Options { home: dir.join("runner"), keys: dir.join("keys"), sync: ntwk_syncer::free_address().unwrap(), runner: Some(options), peers_dir: None, as_coordinator: false, controller: None }).await.unwrap();
     for _ in 0..150 {
         if let Some(r) = app.runners().await.unwrap().first() {
@@ -141,7 +141,7 @@ impl World {
         let dir = self.dir.path();
         let home = dir.join("runner2");
         copy(&dir.join("runner/node"), &home.join("node"));
-        let options = RunnerOptions { name: "test".into(), socket: Some(dir.join("tmux").to_string_lossy().into_owned()), workspaces: None, containers: true, github_token: None };
+        let options = RunnerOptions { name: "test".into(), socket: Some(dir.join("tmux").to_string_lossy().into_owned()), workspaces: None, containers: true, github_token: None, kinds: None };
         App::run(Options { home, keys: dir.join("keys"), sync: ntwk_syncer::free_address().unwrap(), runner: Some(options), peers_dir: None, as_coordinator: false, controller: None }).await.unwrap()
     }
 
@@ -446,7 +446,7 @@ fn copy(from: &Path, to: &Path) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_kind_says_whether_it_is_in_a_container_unless_its_start_does() {
     let w = World::new().await;
-    let kind = home().join(".config/ntwk-agents/kinds/boxed-kind");
+    let kind = w.dir.path().join("kinds/boxed-kind");
     std::fs::create_dir_all(&kind).unwrap();
     let (data, more) = (w.dir.path().join("data"), w.dir.path().join("more"));
     for d in [&data, &more] {

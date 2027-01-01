@@ -24,6 +24,11 @@ pack_types!(file = "runner.pact");
 fn log(msg: String);
 #[import(module = "theater:simple/rpc", name = "call")]
 fn rpc_call(actor_id: String, function: String, params: Value, options: Value) -> Value;
+/// Its files are its kinds: a path is from their folder
+#[import(module = "theater:simple/filesystem", name = "read-file")]
+fn fs_read(path: String) -> Value;
+#[import(module = "theater:simple/filesystem", name = "exists")]
+fn fs_exists(path: String) -> Value;
 #[import(module = "theater:simple/process", name = "run")]
 fn p_run(spec: Value, input: Vec<u8>, timeout_ms: Value) -> Value;
 
@@ -40,6 +45,8 @@ struct State {
     containers: bool,
     /// the file with their GitHub token
     github_token: String,
+    /// the folder its kinds are in, for what's said of them: what it may read is that. "" for none
+    kinds: String,
     /// the sessions whose containers were kept, the last time the others were removed
     kept: Option<BTreeSet<String>>,
     /// where workspaces go: "" for beside an agent's first repo, in `.agents`
@@ -855,7 +862,7 @@ fn init(_config: Value) -> Value {
 }
 
 #[export(name = "ntwk:agents/runner.setup")]
-fn setup(core: String, name: String, socket: String, workspaces: String, containers: bool, github_token: String) -> Value {
+fn setup(core: String, name: String, socket: String, workspaces: String, containers: bool, github_token: String, kinds: String) -> Value {
     let github_token = here(if github_token.is_empty() { GITHUB_TOKEN } else { &github_token });
     // one with a name is a test's, or for someone who keeps it apart: nothing's elsewhere
     let named = !socket.is_empty() && !socket.starts_with(|c| c == '/' || c == '~');
@@ -876,7 +883,7 @@ fn setup(core: String, name: String, socket: String, workspaces: String, contain
         (vec!["-S".to_string(), own], others)
     };
     let socket = [socket[0].clone(), socket[1].clone()];
-    STATE.set(State { core, key: String::new(), socket, elsewhere, found: BTreeMap::new(), containers, github_token, kept: None, workspaces, done: BTreeSet::new(), told: BTreeMap::new() });
+    STATE.set(State { core, key: String::new(), socket, elsewhere, found: BTreeMap::new(), containers, github_token, kinds, kept: None, workspaces, done: BTreeSet::new(), told: BTreeMap::new() });
     let r = call("announce", vec![s(&name)]).and_then(|k| match k {
         Value::String(k) => Ok(k),
         other => Err(format!("announce: {:?}", other)),

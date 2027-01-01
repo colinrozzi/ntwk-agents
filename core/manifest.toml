@@ -29,3 +29,8 @@ type = "random"
 # its node's watch
 [[handler]]
 type = "message-server"
+
+# no files: left out, it would have its spawner's
+[[handler]]
+type = "filesystem"
+deny = true

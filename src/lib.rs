@@ -132,6 +132,18 @@ pub struct RunnerOptions {
     pub containers: bool,
     /// the file with the GitHub token those get; none: `~/.config/ntwk-agents/github-token`
     pub github_token: Option<PathBuf>,
+    /// the folder its kinds are in ([`default_kinds`]), made if it isn't there; none: it has no kinds
+    pub kinds: Option<PathBuf>,
+}
+
+/// `~/.config/ntwk-agents/kinds`
+pub fn default_kinds() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config/ntwk-agents/kinds"))
+}
+
+/// The folder that has both of these in it
+fn around(a: &Path, b: &Path) -> PathBuf {
+    a.ancestors().find(|x| b.starts_with(x)).unwrap_or(Path::new("/")).to_path_buf()
 }
 
 /// To be a controller, which does what follows from an event, by rules (docs/controllers.md)
@@ -279,22 +291,25 @@ impl App {
         .map_err(|e| e.to_string())?;
         let listen = vec![opts.sync.clone()];
         let tickets = opts.controller.as_ref().map(|c| c.tickets.as_str());
-        let runtime = runtime::start(&home, &opts.keys, listen.clone(), tickets, logs)?;
-        let root = runtime.spawn_root(&home, listen, opts.runner.is_some(), opts.runner.as_ref().is_some_and(|r| r.containers), opts.as_coordinator, tickets).await?;
-        let (name, socket, workspaces) = match &opts.runner {
-            Some(r) => (r.name.clone(), r.socket.clone().unwrap_or_default(), r.workspaces.as_ref().map(|w| w.to_string_lossy().into_owned()).unwrap_or_default()),
-            None => (String::new(), String::new(), String::new()),
+        let kinds = match opts.runner.as_ref().and_then(|r| r.kinds.as_ref()) {
+            Some(k) => Some(std::fs::create_dir_all(k).and_then(|_| std::fs::canonicalize(k)).map_err(|e| format!("{}: {e}", k.display()))?),
+            None => None,
         };
+        // a grant of files is one folder: with kinds, the one that has them and the home in it
+        let files = kinds.as_ref().map_or(home.clone(), |k| around(&home, k));
+        let runtime = runtime::start(&home, &files, &opts.keys, listen.clone(), tickets, logs)?;
+        let root = runtime.spawn_root(&files, listen, opts.runner.is_some(), opts.runner.as_ref().is_some_and(|r| r.containers), opts.as_coordinator, tickets).await?;
         let (at, sync, node) = (s(&home.to_string_lossy()), s(&opts.sync), s(ntwk_host::NODE_MANIFEST));
         if let Some(c) = &opts.controller {
             runtime::call(&root, "ntwk:agents/app.setup-as-controller", vec![at, sync, s(&c.tickets), Value::Bool(opts.as_coordinator), Value::Bool(c.cleanup), node]).await?;
         } else if opts.as_coordinator {
             runtime::call(&root, "ntwk:agents/app.setup-as-coordinator", vec![at, sync, node]).await?;
-        } else if let Some(r) = opts.runner.as_ref().filter(|r| r.containers) {
-            let token = r.github_token.as_ref().map(|t| t.to_string_lossy().into_owned()).unwrap_or_default();
-            runtime::call(&root, "ntwk:agents/app.setup-with-containers", vec![at, sync, s(&name), s(&socket), s(&workspaces), s(&token), node]).await?;
         } else {
-            runtime::call(&root, "ntwk:agents/app.setup", vec![at, sync, s(&name), s(&socket), s(&workspaces), node]).await?;
+            let path = |p: Option<&PathBuf>| s(&p.map(|p| p.to_string_lossy()).unwrap_or_default());
+            let r = opts.runner.clone().unwrap_or_default();
+            let containers = s(if r.containers { "yes" } else { "no" });
+            let args = vec![at, sync, s(&r.name), s(&r.socket.unwrap_or_default()), path(r.workspaces.as_ref()), path(kinds.as_ref()), containers, path(r.github_token.as_ref()), node];
+            runtime::call(&root, "ntwk:agents/app.setup-runner", args).await?;
         }
         let unlisted = opts.sync.ends_with(":0");
         let list_in = if unlisted { None } else { opts.peers_dir.clone() };

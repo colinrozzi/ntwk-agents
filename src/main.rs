@@ -323,7 +323,7 @@ fn where_(a: &Agent) -> String {
 }
 
 fn runner_args(args: &[&str]) -> Result<RunnerOptions, String> {
-    let mut o = RunnerOptions { name: hostname(), containers: true, ..RunnerOptions::default() };
+    let mut o = RunnerOptions { name: hostname(), containers: true, kinds: ntwk_agents::default_kinds(), ..RunnerOptions::default() };
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match (*a, it.next()) {
