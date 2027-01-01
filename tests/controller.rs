@@ -158,7 +158,7 @@ impl World {
         std::fs::write(self.at(&format!("src/{name}.ticket")), &t).unwrap();
         std::fs::write(self.at(&format!("src/{name}.sh")), script).unwrap();
         let repo = self.at("src/one");
-        finish(self.agents("front", &[&["work", "--timeout", "300"][..], signs, &["--ticket", &t, name, repo.to_str().unwrap()]].concat())).await;
+        finish(self.agents("front", &[&["work", "--timeout", "300"][..], signs, &["--host", "--ticket", &t, "--name", name, repo.to_str().unwrap()]].concat())).await;
         (self.agent(name).await, t)
     }
 
@@ -288,7 +288,7 @@ async fn a_workspace_with_work_that_isnt_pushed_is_kept_and_its_ticket_says_so()
         let [(by, said)] = &said[..] else { panic!("{said:?}") };
         assert_eq!(*by, me);
         assert!(said.starts_with(&format!("The workspace of agent {} was kept, not cleaned: {why}.\n", a.session)), "{said}");
-        assert!(said.contains(&kept.workspace) && !said.contains("(/clean"), "{said}");
+        assert!(said.contains(&kept.workspace) && said.contains(&format!("`ntwk-agents stop {0}` removes it; if it isn't wanted, `ntwk-agents stop --force {0}`", a.session)), "{said}");
     }
     let text = w.until_logged(&log, &format!("cleanup: {} left alone: {} started it", theirs.session, &coordinator[..12])).await;
     assert!(!text.contains(&format!("stopping {}", theirs.session)), "{text}");

@@ -58,7 +58,7 @@ fn rules_announce(name: String) -> Result<String, String>;
 #[import(module = "ntwk:agents/rules", name = "briefed")]
 fn rules_briefed(agent: String, brief_id: String, brief: String, within: String, reads: Vec<String>, model: String) -> Result<String, String>;
 #[import(module = "ntwk:agents/rules", name = "running")]
-fn rules_running(agent: String, session: String, workspace: String, branch: String, socket: String) -> Result<String, String>;
+fn rules_running(agent: String, session: String, workspace: String, branch: String, note: String, socket: String) -> Result<String, String>;
 #[import(module = "ntwk:agents/rules", name = "activity")]
 fn rules_activity(agent: String, activity: String, note: String, since: String) -> Result<String, String>;
 #[import(module = "ntwk:agents/rules", name = "ended")]
@@ -256,8 +256,8 @@ fn briefed(agent: String, brief_id: String, brief: String, within: String, reads
 }
 
 #[export(name = "ntwk:agents/core.running")]
-fn running(agent: String, session: String, workspace: String, branch: String, socket: String) -> Value {
-    string(ready().and_then(|_| rules_running(agent, session, workspace, branch, socket)))
+fn running(agent: String, session: String, workspace: String, branch: String, note: String, socket: String) -> Value {
+    string(ready().and_then(|_| rules_running(agent, session, workspace, branch, note, socket)))
 }
 
 #[export(name = "ntwk:agents/core.activity")]

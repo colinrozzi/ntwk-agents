@@ -8,9 +8,10 @@
 // Each tick it reconciles the agents that name it with its tmux sessions:
 //   starting  → if it has a kind, read that (src/kind.rs) and say what
 //               the agent got of it: `briefed`. Once the core shows that,
-//               make its workspace (if it has repos), check its directory, start it
+//               make its workspace (if it has repos: src/workspace.rs, which settles here, once, what each target is),
+//               check its directory, start it
 //               (remain-on-exit on, so its end is kept), `running`. One in a container has that made first
-//               (src/container.rs; one in each tick, as it may take seconds), and waits in there, still
+//               (src/container.rs; one in each tick, as it may take seconds, and so may fetching a PR), and waits in there, still
 //               starting, while there's no memory for it
 //   running   → its pane exited: `ended` with the status, and the session closed; gone: `ended`;
 //               first, its workspace's build output is removed (what git ignores in `target`)
@@ -18,7 +19,7 @@
 //               one in a container that was killed, or whose session is gone: `crashed`
 //   crashed   → the first time, or once it's asked for: start it again in a new container, with
 //               the conversation it had, and `resumed`. Else it waits
-//   stopping  → kill its session, remove its build output, `ended`
+//   stopping  → kill its session, remove its build output, `ended`. One that never began leaves no workspace
 //   ended, asked to clean → remove its workspace, unless that would lose work (uncommitted
 //               changes, or commits on no other branch and no remote) and it wasn't forced
 // An agent in a container has its container removed when it ends (or crashes), its folder when it's
@@ -43,7 +44,7 @@
 // One in a container has no way to tmux, so it says it in a file, and the runner asks for that in there, a few containers
 // each tick. It sets what it's told on the session, and also whether the agent has begun, and how it ended.
 //
-// An agent that was moved here from the format before this keeps its session, workspace and conversation,
+// An agent that was moved here from the format before this kept its session, workspace and conversation,
 // which are named by the id it had then.
 
 record spawn-spec {

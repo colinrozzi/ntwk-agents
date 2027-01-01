@@ -1,7 +1,7 @@
 //! A kind of agent: a folder on this machine, `~/.config/ntwk-agents/kinds/<name>/`, with
 //!
-//! - `kind.toml`, its defaults: `container` (true or false), `model` and `reads` (folders). Each may be
-//!   left out, and so may the file
+//! - `kind.toml`, its defaults: `container` (true or false; true if it doesn't say), `model` and `reads` (folders). Each
+//!   may be left out, and so may the file
 //! - `brief.md`, what an agent of this kind is told before anything else
 //!
 //! The runner may read the folder of kinds, and not write it. What an agent's start says itself
@@ -20,16 +20,18 @@ use crate::{call, field, files, s, text, STATE};
 const KINDS: &str = ".config/ntwk-agents/kinds";
 
 /// What a kind.toml says
-#[derive(Default)]
 struct Defaults {
     container: bool,
     model: String,
     reads: Vec<String>,
 }
 
+/// What one says that says nothing
+const DEFAULTS: Defaults = Defaults { container: true, model: String::new(), reads: Vec::new() };
+
 fn defaults(toml: &str) -> Result<Defaults, String> {
     let table: Table = toml.parse().map_err(|e: toml::de::Error| e.to_string().split_whitespace().collect::<Vec<_>>().join(" "))?;
-    let mut d = Defaults::default();
+    let mut d = DEFAULTS;
     for (name, v) in table {
         match (name.as_str(), v) {
             ("container", Toml::Boolean(b)) => d.container = b,
@@ -69,7 +71,7 @@ pub fn brief(a: &Value, id: &str) -> Result<(), String> {
         let says = String::from_utf8(files::read(&toml).map_err(wrong)?).map_err(|_| wrong(format!("{toml}: it isn't text")))?;
         defaults(&says).map_err(|e| wrong(format!("{toml}: {e}")))?
     } else {
-        Defaults::default()
+        DEFAULTS
     };
     let file = files::read(&format!("{folder}/brief.md")).map_err(wrong)?;
     let sum: String = Sha256::digest(&file).iter().map(|b| format!("{b:02x}")).collect();

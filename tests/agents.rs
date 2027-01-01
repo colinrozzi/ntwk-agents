@@ -240,7 +240,7 @@ async fn a_workspace_with_work_in_it_is_kept_unless_forced() {
     // it can't be cleaned while it's running, and only once asked for
     p.front.clean(&id, false).await.unwrap();
     let a = until_clean(&p.front, &id, 1).await;
-    assert_eq!(a.clean, "kept: uncommitted changes in one (/clean force removes it anyway)");
+    assert_eq!(a.clean, "kept: uncommitted changes in one");
     assert!(one.join("made.txt").exists());
 
     // committed, but on no other branch and no remote: still kept
@@ -248,7 +248,7 @@ async fn a_workspace_with_work_in_it_is_kept_unless_forced() {
     git(&one, &["commit", "-qm", "made"]);
     p.front.clean(&id, false).await.unwrap();
     let a = until_clean(&p.front, &id, 2).await;
-    assert_eq!(a.clean, "kept: 1 commit in one on no remote (/clean force removes it anyway)");
+    assert_eq!(a.clean, "kept: 1 commit in one on no remote");
 
     // once main has it, nothing would be lost
     git(Path::new(&rs[0]), &["merge", "-q", "--ff-only", &a.branch]);

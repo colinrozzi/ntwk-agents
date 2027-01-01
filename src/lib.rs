@@ -1,13 +1,14 @@
 //! ntwk-agents, from a host: run the app, and talk to its agent core.
 //!
 //! [`App::run`] starts a Theater runtime (runtime.rs) and the root actor in it, which spawns the
-//! app's node, agent core and (on a runner) runner as its children. The terminal front end and
+//! app's node, agent core and (on a runner) runner as its children. The commands and
 //! the tests are this host: they call the core through [`App`].
 
 extern crate alloc;
 
-pub mod migrate;
 pub mod runtime;
+#[path = "../rules/src/target.rs"]
+pub mod target;
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -26,7 +27,7 @@ pub fn default_peers_dir() -> PathBuf {
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Agent {
     pub id: String,
-    /// the id it had before it was moved to this format ([`migrate`]), or empty: a name for it too, and
+    /// the id it had before it was moved here from the format before this one, or empty: a name for it too, and
     /// what its session and its branch are named by
     pub was: String,
     pub name: String,
@@ -52,12 +53,15 @@ pub struct Agent {
     pub note: String,
     /// silent: since when, in seconds of Unix time
     pub since: Option<u64>,
-    /// with a workspace of its own: its repos, and the ref its worktrees start from
+    /// with a workspace of its own: what it works on ([`target::Target`]), and the ref that worktrees of the ones that
+    /// don't name one start from
     pub repos: Vec<String>,
     pub base: String,
     /// once running: its workspace, and the branch it works on there
     pub workspace: String,
     pub branch: String,
+    /// what there is to know of that workspace: that a PR's has no branch to push to. Or empty
+    pub workspace_note: String,
     /// what it's for, by id (a ticket of ntwk-tickets), or empty
     pub r#for: String,
     /// its workspace's removal: "", asked, asked force, done, or kept: <why>
@@ -100,8 +104,8 @@ pub struct Start {
     pub prompt: String,
     /// where it runs, if it has no workspace
     pub dir: String,
-    /// for a workspace of its own: a worktree of each repo (full paths on the runner's machine, or
-    /// `~/` for its home), from `base` (empty: each repo's HEAD), on a branch of its own, side by side
+    /// for a workspace of its own: a worktree of each repo, by its [`target::Target`] (`theater`, `~/work/theater@main`,
+    /// `theater#12`), else from `base` (empty: each repo's HEAD), on a branch of its own, side by side
     /// as the repos are. It starts in the first
     pub repos: Vec<String>,
     pub base: String,
@@ -250,20 +254,15 @@ impl App {
         }
     }
 
-    /// Run in the first home no other app is using: `opts.home` itself if `first`, then the
-    /// folders `1`, `2`, ... in `spares`. So any number run at once, each with a node store of its
-    /// own, which it keeps for whoever is next. With `logs`, what its actors log goes to stdout
-    pub async fn run_spare(mut opts: Options, first: bool, spares: &Path, logs: bool) -> Result<App, String> {
-        if first {
-            if let Some(l) = lock(&opts.home)? {
-                return App::run_locked(opts, l, logs).await;
-            }
-        }
+    /// Run in the first home no other app is using, of the folders `1`, `2`, ... in `spares` (and not in
+    /// `opts.home`). So any number run at once, each with a node store of its own, which it keeps for whoever is
+    /// next. What its actors log goes nowhere
+    pub async fn run_spare(mut opts: Options, spares: &Path) -> Result<App, String> {
         for n in 1..=SPARES {
             let home = spares.join(n.to_string());
             if let Some(l) = lock(&home)? {
                 opts.home = home;
-                return App::run_locked(opts, l, logs).await;
+                return App::run_locked(opts, l, false).await;
             }
         }
         Err(format!("every home in {} is in use", spares.display()))
@@ -379,6 +378,7 @@ impl App {
                 base: string(field(a, "base")),
                 workspace: string(field(a, "workspace")),
                 branch: string(field(a, "branch")),
+                workspace_note: string(field(a, "workspace-note")),
                 r#for: string(field(a, "for")),
                 clean: string(field(a, "clean")),
                 cleans: number(field(a, "cleans")),
@@ -423,8 +423,8 @@ impl App {
         self.call("resume", vec![s(agent)]).await.map(text)
     }
 
-    /// Start an agent in a workspace of its own: a worktree of each repo (full paths on the
-    /// runner's machine, or `~/` for its home), from `base` (empty: each repo's HEAD), on a branch of its own, side by side as the repos are. It starts
+    /// Start an agent in a workspace of its own: a worktree of each repo ([`target::Target`]),
+    /// else from `base` (empty: each repo's HEAD), on a branch of its own, side by side as the repos are. It starts
     /// in the first. Answers its id
     pub async fn start_in(&self, name: &str, runner: &str, run: &str, repos: &[String], base: &str, prompt: &str) -> Result<String, String> {
         if repos.is_empty() {

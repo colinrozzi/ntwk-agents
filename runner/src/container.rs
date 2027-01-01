@@ -15,9 +15,10 @@ use alloc::vec;
 use alloc::vec::Vec;
 use toml::{Table, Value as Toml};
 
-use crate::{base_name, files, git, here, is_dir, run, run_within, strs, Workspace, STATE};
+use crate::workspace::Workspace;
+use crate::{base_name, files, git, here, is_dir, run, run_within, strs, STATE};
 
-/// From your home: what this machine's containers are made with
+/// From your home: what this machine's containers are made with, and where its repos are
 const SETTINGS: &str = ".config/ntwk-agents/runner.toml";
 /// a folder for each agent, which stays until it's cleaned: its home, and its /tmp
 const CONTAINERS: &str = ".local/share/ntwk-agents/containers";
@@ -50,6 +51,8 @@ struct Settings {
     image: String,
     /// programs of the host's that agents have too, full paths: Claude Code, the apps to report with
     programs: Vec<String>,
+    /// the folders that repos are in, which agents are to work on by their names
+    repos: Vec<String>,
     /// the file with the GitHub token they get
     github_token: String,
     /// each agent's limits, and all of them together
@@ -61,16 +64,25 @@ struct Settings {
     all_swap: String,
 }
 
-fn settings() -> Result<Settings, String> {
+/// None: there's no such file
+fn settings() -> Result<Option<Settings>, String> {
     let wrong = |e: String| format!("~/{SETTINGS}: {e}");
     if STATE.with(|st| st.home.is_empty()) {
-        return Err("this runner runs no agents in containers: it wasn't told where your home is".to_string());
+        return Err("its runner wasn't told where your home is".to_string());
     }
     if !files::is_there(SETTINGS).map_err(wrong)? {
-        return Err(format!("this runner runs no agents in containers: there's no ~/{SETTINGS}"));
+        return Ok(None);
     }
     let says = String::from_utf8(files::read(SETTINGS).map_err(wrong)?).map_err(|_| wrong("it isn't text".to_string()))?;
-    parse(&says).map_err(wrong)
+    parse(&says).map(Some).map_err(wrong)
+}
+
+/// The folders that repos are in
+pub fn repo_folders() -> Result<Vec<String>, String> {
+    match settings()?.map(|s| s.repos) {
+        Some(folders) if !folders.is_empty() => Ok(folders),
+        _ => Err(format!("~/{SETTINGS} there doesn't say what folders they're in (repos = [\"~/work\"])")),
+    }
 }
 
 fn parse(says: &str) -> Result<Settings, String> {
@@ -78,6 +90,7 @@ fn parse(says: &str) -> Result<Settings, String> {
     let mut s = Settings {
         image: String::new(),
         programs: Vec::new(),
+        repos: Vec::new(),
         github_token: here("~/.config/ntwk-agents/github-token"),
         memory: "8g".to_string(),
         // beyond that, for what agents that wait hold: a little for each, so a runaway can't take it all
@@ -95,7 +108,10 @@ fn parse(says: &str) -> Result<Settings, String> {
         match name.as_str() {
             "image" => s.image = path(name, v)?,
             "github-token" => s.github_token = path(name, v)?,
-            "programs" => s.programs = v.as_array().ok_or("programs is a list of paths")?.iter().map(|p| path(name, p)).collect::<Result<_, _>>()?,
+            "programs" | "repos" => {
+                let paths = v.as_array().ok_or(format!("{name} is a list of paths"))?.iter().map(|p| path(name, p)).collect::<Result<_, _>>()?;
+                *(if name == "repos" { &mut s.repos } else { &mut s.programs }) = paths;
+            }
             "limits" => {
                 for (name, v) in v.as_table().ok_or("limits is a table")? {
                     let size = || v.as_str().filter(|x| bytes(x).is_some()).map(|x| x.to_string()).ok_or(format!("{name} is a size, as \"8g\""));
@@ -111,11 +127,8 @@ fn parse(says: &str) -> Result<Settings, String> {
                 }
             }
             // one that was misspelled would go unnoticed
-            _ => return Err(format!("there's no {name}: image, programs, github-token and limits")),
+            _ => return Err(format!("there's no {name}: repos, image, programs, github-token and limits")),
         }
-    }
-    if s.image.is_empty() {
-        return Err("it doesn't say what the agents' image is: image = \"<file>\"".to_string());
     }
     Ok(s)
 }
@@ -187,7 +200,7 @@ fn has_something(path: &str) -> bool {
 }
 
 /// Where a folder's repository keeps what its worktrees share
-fn common_dir(dir: &str) -> Option<String> {
+pub fn common_dir(dir: &str) -> Option<String> {
     match git(dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"]) {
         Ok((0, out, _)) => Some(out.trim().to_string()),
         _ => None,
@@ -256,7 +269,10 @@ fn common(session: &str) -> Vec<String> {
 
 /// Make an agent's container. Answers the command that runs the agent in it, for its tmux pane
 pub fn make(session: &str, dir: &str, ws: Option<&Workspace>, reads: &[String], cmd: Vec<String>) -> Result<Vec<String>, String> {
-    let s = settings()?;
+    let s = settings()?.ok_or(format!("this runner runs no agents in containers: there's no ~/{SETTINGS}"))?;
+    if s.image.is_empty() {
+        return Err(format!("~/{SETTINGS}: it doesn't say what the agents' image is: image = \"<file>\""));
+    }
     let home = STATE.with(|st| st.home.clone());
     let state = format!("{CONTAINERS}/{session}");
     for d in ["home", "tmp"].iter().map(|d| d.to_string()).chain(BY_PROCESS.iter().map(|d| format!("claude/{d}"))) {
@@ -290,7 +306,7 @@ pub fn make(session: &str, dir: &str, ws: Option<&Workspace>, reads: &[String], 
             _ => m.yours(dir, false)?,
         },
     }
-    let trees: Vec<&str> = ws.map_or(vec![dir], |w| w.trees.iter().map(|(_, tree)| tree.as_str()).collect());
+    let trees: Vec<&str> = ws.map_or(vec![dir], |w| w.trees.iter().map(|t| t.path.as_str()).collect());
     for git in trees.into_iter().filter_map(common_dir) {
         m.yours(&git, false)?;
         // the host runs these too
@@ -434,8 +450,8 @@ pub fn ended(session: &str, status: &str) -> Option<String> {
         return Some("it was killed".to_string());
     }
     Some(match settings() {
-        Ok(s) => format!("out of memory: it may have {}, and all agents together {}", s.memory, s.all_memory),
-        Err(_) => "out of memory".to_string(),
+        Ok(Some(s)) => format!("out of memory: it may have {}, and all agents together {}", s.memory, s.all_memory),
+        _ => "out of memory".to_string(),
     })
 }
 

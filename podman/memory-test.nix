@@ -34,12 +34,12 @@ let
       return 0;
     }
   '';
-  # an agent: it waits, then builds with cargo's settings from its container
-  agent = pkgs.writeShellScript "agent" ''
-    out=$PWD/$1
+  # Claude Code, as far as the runner knows: it waits, then builds with cargo's settings from its container
+  claude = pkgs.writeShellScriptBin "claude" ''
+    out=$PWD/agent
     ${hold}/bin/hold 170 0 & claude=$!
     echo up > $out.up
-    while [ ! -e $PWD/go ]; do sleep 0.2; done
+    while [ ! -e /home/colin/begin/go ]; do sleep 0.2; done
     # the compiler here isn't one sccache knows
     export NTWK_ROOM_THEN=/bin/env
     wrapper=$RUSTC_WRAPPER; [ "$wrapper" != /bin/sccache ] || wrapper=/bin/env
@@ -57,6 +57,8 @@ let
   '';
   settings = pkgs.writeText "runner.toml" ''
     image = "${image}/image.tar.gz"
+    programs = ["${claude}/bin/claude"]
+    repos = ["~/src"]
     [limits]
     memory = "1365m"
     swap = "341m"
@@ -85,23 +87,23 @@ pkgs.testers.runNixOSTest {
 
     machine.wait_for_unit("multi-user.target")
     machine.wait_for_unit("user@1000.service")
-    me("mkdir -p work .config/ntwk-agents && cp ${settings} .config/ntwk-agents/runner.toml")
+    me("mkdir -p begin src/work .config/ntwk-agents && git -C src/work init -q && git -C src/work -c user.name=me -c user.email=me@example.com commit -q --allow-empty -m first && cp ${settings} .config/ntwk-agents/runner.toml")
     me("ntwk-agents runner --name test >runner.log 2>&1 &")
     machine.wait_until_succeeds("grep -q 'running the agents' /home/colin/runner.log", timeout=60)
     for i in range(AGENTS):
-        me(f"ntwk-agents run --container a{i} /home/colin/work ${agent} a{i}")
+        me(f"ntwk-agents work --name a{i} --read /home/colin/begin work")
     try:
-        machine.wait_until_succeeds(f"test $(ls /home/colin/work/*.up | wc -l) = {AGENTS}", timeout=60)
+        machine.wait_until_succeeds(f"test $(ls /home/colin/src/.agents/*/work/agent.up | wc -l) = {AGENTS}", timeout=60)
     except Exception:
         print(machine.execute("tail -n 50 /home/colin/runner.log; free -m")[1])
         raise
     print(machine.succeed(f"cat {slice}/memory.max {slice}/memory.swap.max {slice}/memory.current; free -m"))
     machine.succeed("(while sleep 0.5; do awk '/MemAvailable/ {print $2}' /proc/meminfo; done > /tmp/available) >/dev/null 2>&1 &")
     begun = time.time()
-    me("touch work/go")
-    machine.wait_until_succeeds(f"test $(ls /home/colin/work/*.done | wc -l) = {AGENTS}", timeout=300)
+    me("touch begin/go")
+    machine.wait_until_succeeds(f"test $(ls /home/colin/src/.agents/*/work/agent.done | wc -l) = {AGENTS}", timeout=300)
     took = time.time() - begun
-    done = [machine.succeed(f"cat /home/colin/work/a{i}.done").split() for i in range(AGENTS)]
+    done = [machine.succeed(f"cat /home/colin/src/.agents/a{i}-*/work/agent.done").split() for i in range(AGENTS)]
     kills = int(machine.succeed(f"sed -n 's/^oom_kill //p' {slice}/memory.events"))
     swapped = int(machine.succeed(f"cat {slice}/memory.swap.peak")) >> 20
     least = int(machine.succeed("sort -n /tmp/available | head -1")) >> 10

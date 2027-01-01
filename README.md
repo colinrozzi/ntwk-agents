@@ -15,81 +15,82 @@ git clone https://github.com/colinrozzi/ntwk-agents && cd ntwk-agents
 target/release/ntwk-agents runner   # on a machine to run agents: leave it running
                                     #   (--workspaces <dir>: where agents' workspaces go;
                                     #   --socket <path>: tmux's, see Attaching)
-target/release/ntwk-agents          # anywhere of yours: start, list, stop agents
-target/release/ntwk-agents ls       # or one command at a time, for scripts and other agents
 ```
 
-In the terminal:
-
-```
-/start fixer ~/work/thing fix the failing test     Claude Code in ~/work/thing, with a first message
-/run tests ~/work/thing cargo test                 any command
-/work flake ~/work/theater@main fix the flake      Claude Code in a workspace of its own
-/work web ~/work/ntwk-chat,~/work/ntwk@main ...    ... of several repos, side by side
-/ls                                                your agents, and how to attach to each
-/work --container web ~/work/ntwk-chat ...         ... in a container, with limits
-/attach fixer                                      tmux -S ... attach -t fixer-1a2b3c
-/resume web                                        go on with one that crashed
-/stop fixer
-/clean flake                                       remove a stopped agent's workspace
-/clean flake force                                 ... even with work in it
-```
-
-### One command at a time
-
-The same commands, each a process that exits once a runner has acted on it:
+And then anywhere of yours, for you, scripts and other agents:
 
 ```sh
+ntwk-agents work theater@main "fix the flake"                   # Claude Code, in a workspace and a container of its own
+ntwk-agents work ntwk-chat ntwk@main "..."                      # ... of several repos, side by side
+ntwk-agents work --kind reviewer theater#12 "review it"         # ... at a PR's head; see Kinds
+ntwk-agents work --kind builder --ticket t-3f9a2c ntwk          # see From a ticket
+ntwk-agents ls [--json]                                         # your agents, and how to attach to each; every field
+ntwk-agents stop theater                                        # stop it, and remove its workspace, unless that loses work
+ntwk-agents resume theater                                      # go on with one that crashed
 ntwk-agents runners [--json]
-ntwk-agents ls [--json]                             # every field of each agent
-ntwk-agents start fixer ~/work/thing fix the failing test
-ntwk-agents run --runner mini tests ~/work/thing cargo test
-ntwk-agents work flake ~/work/theater@main fix the flake
-ntwk-agents work --ticket t-3f9a2c timer ~/work/ntwk@main      # see From a ticket
-ntwk-agents work --kind builder menu ~/work/ntwk-chat fix it   # see Kinds
-ntwk-agents stop fixer
-ntwk-agents clean flake [force]
 ```
 
-- `start`, `run` and `work` wait until the agent is running, and print its `tmux attach` line; or
-  until it has ended, and say why. `stop` waits until it has ended, `clean` until its workspace is
-  removed.
+- Each is a process that exits once a runner has acted on it. `work` waits until the agent is running, and prints its
+  `tmux attach` line; or until it has ended, and says why. `stop` waits until it has ended and its workspace is removed, or kept.
 - `--timeout <seconds>` (60) bounds the whole command. Exit status: 0 done; 1 it failed (the agent
-  ended with anything but `exited 0`, a workspace was kept, no such agent); 2 wrong arguments; 124
+  ended with anything but `exited 0`, no such agent); 2 wrong arguments; 124
   timed out. The answer is on stdout, everything else on stderr.
-- Options go before the name, in any order. What comes after the directory or repos, a prompt or command, is taken
-  as it is (`--` ends the options before that).
+- Options go anywhere before a `--`.
 - `--as coordinator`, on any of them, has the agent that coordinates the others for you sign, not you:
   see Who signs.
 - An agent goes by its name, its session (`fixer-1a2b3c`), or the start of its id. If more than one
-  that could be stopped (or cleaned) has the name, nothing is done.
-- `<dir>` and `<repo>` are paths on the runner's machine (see [Paths](#paths)).
-- With no runner or terminal up on this machine, nothing is asked for, so nothing is left to happen
+  that could be stopped has the name, nothing is done.
+- With no runner up on this machine, nothing is asked for, so nothing is left to happen
   later. If one is up but the runner doesn't act in time, a start still stands: the message says how
   to call it off.
 
 A node store is one process's at a time, so each home is locked while it's in use (a second runner
-on one is refused). Each command, and a second terminal, takes the first free home in
+on one is refused). Each command takes the first free home in
 `~/.local/share/ntwk-agents/spare/`, and leaves it for the next, which then only has to catch up.
 Commands aren't listed in `$NTWK_PEERS/agents`: they connect to the others.
 
-### Paths
+### work
 
-A directory or repo you name is on the runner's machine, which may not be the one you're on. So it's a
-full path, or one from the runner's home, `~/`; a relative one is refused, as it would be from a folder
-here. A shell puts your own home in place of a `~/` that starts a word, so for a runner on another
-machine, quote it:
-
-```sh
-ntwk-agents work --runner nixos flake '~/src/theater,~/src/wisp@main' fix the flake
+```
+ntwk-agents work [--kind <kind>] [--ticket <ticket>] [--name <name>] [--runner <runner>] [--read <dir>]... [--host]
+                 [--model <model>] <target>... ["<prompt>"]
 ```
 
-A runner from before this doesn't know `~/`, and says there's no such directory.
+**A target** is a repo to work on, and there may be several. Each gets a worktree in the agent's [workspace](#workspaces):
+
+- `theater`: a repo of the runner's, by its name. The runner looks for it in the folders that its
+  [runner.toml](#containers) names, `repos = ["~/work"]`. None, or more than one, is an error.
+- `~/work/theater`: its path there. The runner's machine may not be the one you're on, so it's a
+  full path, or one from the runner's home, `~/`; a relative one is refused, as it would be from a folder
+  here. A shell puts your own home in place of a `~/` that starts a word, so for a runner on another
+  machine, quote it: `'~/work/theater'`.
+- `theater@main`: from a branch, a tag or a commit. Else from where that repo's checkout is.
+- `theater#12`: PR 12's head, as origin has it now. The agent's branch is its own (`agent/<session>`), and a plain `git push`
+  goes to the PR's. If origin has no branch for it (it's a fork's, or its branch is gone), or several are at the
+  same commit, a push goes nowhere by itself: the command says so, and so does the agent's first message. For this the runner turns on git's
+  `extensions.worktreeConfig` in the repo, as that push is set for the one worktree.
+
+Which repo and which commit that is, the runner settles once, as it starts the agent.
+
+**The prompt** is the last argument, if it has a space in it, or else all that's after a `--`: `work theater -- test`. Every other word is a
+target, so a prompt that isn't quoted fails: `no repo fix on nixos`.
+
+**In a [container](#containers)**, unless `--host`, or its kind says `container = false`. `--read <dir>` lets it read a folder more there.
+
+**Its name** is its kind and its ticket (`builder-3f9a2c`), or the one it has of those (`builder`, `t-3f9a2c`), or the first
+repo's, unless `--name` gives one.
+
+### stop
+
+Stops an agent, and has its runner remove its workspace and its container's folder. **Work isn't lost:** with changes that aren't
+committed, or commits that no other branch and no remote has, they're kept, and it says why and where. That's no failure (it exits 0). Ask
+again once it's pushed, as `stop` cleans an agent that has ended too. `stop --force` removes them anyway. It wants
+the one agent that ever had the name; else name it by its session or id.
 
 ### From a ticket
 
 ```sh
-ntwk-agents work --ticket t-3f9a2c [--runner <r>] timer ~/work/ntwk@main mind the tests
+ntwk-agents work --ticket t-3f9a2c ntwk@main "mind the tests"
 ```
 
 hands a ticket of ntwk-tickets (tickets on ntwk, not public yet) to an agent. The apps don't talk to
@@ -119,7 +120,7 @@ It signs with a key of its own, `$NTWK_KEYS/ntwk-coordinator.key`, made on first
 ntwk-tickets has. `work --as coordinator --ticket` signs the handing over with it too, so it has to be a
 member of the ticket's project (`ntwk-tickets project add`), and the ticket's reporter or assignee (a
 ticket a runner opened has you as its owner, not the coordinator).
-The node is still yours, and syncs as you. Only whoever started an agent may stop or clean it, so one the
+The node is still yours, and syncs as you. Only whoever started an agent may stop it, so one the
 coordinator started takes `--as coordinator`, and one you started can't be stopped with it.
 
 **Reporting back** is the agent's to do, with those commands, which its first message gives it.
@@ -132,6 +133,10 @@ runner's PATH, or `$NTWK_TICKETS`.
 done`, which its first message tells it. It may, as the ticket is assigned to its runner. That takes an ntwk-tickets with
 [#13](https://github.com/colinrozzi/ntwk-tickets/pull/13); one from before refuses it. With [the controller](#the-controller)
 up, the agent is then stopped and its workspace cleaned.
+
+With `--kind`, that isn't in the message: **the kind's brief says what's the agent's to do and how it finishes**. A builder makes its
+ticket done, once its PR is merged, say; a reviewer or a scoper doesn't, as the work isn't done when they are, so for now whoever
+started them stops them.
 
 ### The controller
 
@@ -178,7 +183,7 @@ A kind of agent is a folder on the runner's machine, `~/.config/ntwk-agents/kind
 
 ```toml
 # kind.toml: defaults, each of which may be left out (and so may the file)
-container = true
+container = true                # which it is without this; false: as with --host
 model = "opus"                  # as `claude --model` takes it
 reads = ["~/work/theater"]      # in a container: folders it may read
 ```
@@ -186,14 +191,15 @@ reads = ["~/work/theater"]      # in a container: folders it may read
 and `brief.md`, what every agent of that kind is told first. So an agent that wants its work reviewed asks for that:
 
 ```sh
-ntwk-agents work --kind reviewer menu-review ~/work/ntwk-chat "review https://github.com/..."
+ntwk-agents work --kind reviewer ntwk-chat#31 "review it"
 ```
 
 - **Its first message** is the kind's brief, then its ticket (with `--ticket`), then the prompt. tmux takes 16K of
   command, so with a kind a ticket is cut to fit 6K, not 12K: that leaves 6K for the brief, and more if the
   rest is short. An agent whose message is too long ends, and says so.
-- **The command's options go before the kind's defaults:** `--container` or `--no-container`, `--model` (which `start` and
-  `work` also take without a kind), and `--read`, which replaces the kind's `reads`, all of them.
+- **The command's options go before the kind's defaults:** `--host`, `--model`, and `--read`, which replaces the kind's `reads`,
+  all of them.
+- **When it's finished** is the brief's to say: see [From a ticket](#from-a-ticket).
 - **The runner reads the folder** when it starts the agent, so the kind is the one on its machine, wherever you ask. It
   says what the agent got before running it (`briefed`): the brief, its sha256, and what holds for it. A change to the
   folder is for agents started after it; one that goes on after a crash is as it was.
@@ -219,13 +225,13 @@ there; new ones start on the named one.
 ### Containers
 
 ```sh
-ntwk-agents work --container web ~/work/ntwk-chat@main fix the menu
-ntwk-agents work --container --read ~/work/theater --read ~/notes web ~/work/ntwk-chat@main ...
+ntwk-agents work ntwk-chat@main "fix the menu"
+ntwk-agents work --read ~/work/theater --read ~/notes ntwk-chat@main "..."
+ntwk-agents work --host ntwk-chat@main "..."                                # not in one
 ```
 
-`--container` (with `start`, `run` or `work`, and in the terminal before the name) runs an agent in a podman
-container of its own; without it, agents run as they always have. The start says so for good,
-with the folders it may read. You attach to it, and it says what it's doing, as any other.
+An agent runs in a podman container of its own, unless it's started with `--host`, or its kind says `container = false`.
+The start says so for good, with the folders it may read. You attach to it, and it says what it's doing, as any other.
 [docs/podman.md](docs/podman.md) is the design; in short:
 
 - **Limits:** 8 GB of memory, 4 CPUs and 2048 processes each, and 18 GB for all of them together; and of swap 2 GB each
@@ -243,7 +249,7 @@ with the folders it may read. You attach to it, and it says what it's doing, as 
 - **Restarting the runner**, or a keeper that runs it, leaves it running, as it does agents in tmux: the runner comes back to
   it. Under systemd that takes `KillMode=process` in the runner's unit, for tmux; podman's containers are in scopes of their own.
 - **Its container** goes when it ends. Its own folder, `~/.local/share/ntwk-agents/containers/<session>` (its home
-  and `/tmp`), goes with `clean`, which it needs even if it had no workspace.
+  and `/tmp`), goes with `stop`, on the same terms as its workspace.
 
 A runner needs podman on its PATH (rootless, on Linux with cgroups v2 and nix's daemon), the agents' image, which is a
 package here, and to be told what they're made with. Keep the link: it keeps what the image needs from nix's garbage collection.
@@ -254,6 +260,9 @@ nix build github:colinrozzi/ntwk-agents#image -o ~/.local/share/ntwk-agents/imag
 
 ```toml
 # ~/.config/ntwk-agents/runner.toml: full paths, or from ~/
+# the folders your repos are in: `work theater` is ~/work/theater
+repos = ["~/work"]
+# what containers are made with
 image = "~/.local/share/ntwk-agents/image/image.tar.gz"
 # programs of this machine's that agents have too, by their names: Claude Code, and the apps to report with
 programs = ["/run/current-system/sw/bin/claude", "~/.nix-profile/bin/ntwk-tickets", "~/.nix-profile/bin/ntwk-agents"]
@@ -269,7 +278,7 @@ all-memory = "18g"      # all of them together
 all-swap = "8g"
 ```
 
-The runner reads it for each agent it starts in a container, so a change needs no restart. Without it, or with something wrong
+The runner reads it for each agent it starts in a container or on a repo by its name, so a change needs no restart. Without it, or with something wrong
 in it, such an agent ends and says so; others go on. It can't be a link to somewhere else.
 
 **GitHub:** agents in containers never get your own login. They get the token in
@@ -281,7 +290,7 @@ after that have it.
 
 ### What an agent is doing
 
-`/ls`, and a line whenever it changes, say what a running agent is doing, if it says:
+`ls` says what a running agent is doing, if it says:
 
 - `working`
 - `idle`: it finished its turn, with the start of its last message, which doesn't say how it stands
@@ -292,7 +301,7 @@ after that have it.
   runner says that, with since when. One that said it's idle, done, blocked or waiting is never silent
 
 Claude Code says so through hooks the runner starts it with (`--settings`, beside your own hooks).
-A command can too, by setting an option on its tmux session:
+Any program can too, by setting an option on its tmux session:
 
 ```sh
 tmux set-option -t "$TMUX_PANE" @ntwk-activity "waiting may I deploy?"   # or working, idle, done, blocked
@@ -303,9 +312,8 @@ runner from before this says nothing.
 
 ### Workspaces
 
-`/work` gives an agent a workspace of its own, so agents don't step on each other or on your
-checkout. The runner makes it: a git worktree of each repo, from the base (`@main`; else each
-repo's HEAD), on a branch `agent/<session>`, side by side as the repos are, so a path from one to
+`work` gives an agent a workspace of its own, so agents don't step on each other or on your
+checkout. The runner makes it: a git worktree of each [target](#work), on a branch `agent/<session>`, side by side as the repos are, so a path from one to
 another (`../ntwk`) still works. The agent starts in the first:
 
 ```text
@@ -314,21 +322,20 @@ another (`../ntwk`) still works. The agent starts in the first:
   └── ntwk/                       ...
 ```
 
-Its `running` event says where, so `/ls` shows it on every device. Stopping an agent keeps its
-workspace (its work is on that branch); `/clean` removes the worktrees, the branch and the folder,
-and the runner keeps it instead, saying why, if that would lose work: uncommitted changes, or
-commits that no other branch and no remote has (a branch the agent went over to in there isn't another). `/clean ... force` removes it anyway.
+Its `running` event says where, so `ls` shows it on every device. [`stop`](#stop) removes the worktrees, the branch and the folder,
+and the runner keeps them instead, saying why, if that would lose work: uncommitted changes, or
+commits that no other branch and no remote has (a branch the agent went over to in there isn't another).
 
 When an agent ends, by itself or stopped, the runner removes the build output from its workspace: what
-git ignores in folders named `target` (see [Disk and builds](#disk-and-builds)). Nothing else goes
-until `/clean`.
+git ignores in folders named `target` (see [Disk and builds](#disk-and-builds)). Of one that ended by itself, or whose work was kept,
+nothing else goes until `stop`. Of one that never began, all of it goes at once.
 
 An agent in a [container](#containers) starts without being asked whether its folder is trusted. Outside one,
 Claude Code asks whether you trust a workspace's repository the first time, and then remembers it for
 the repository: every later worktree of it starts without asking (it's `hasTrustDialogAccepted` on the
-main checkout's path in `~/.claude.json`). Until it's answered, `/ls` shows the agent waiting for you. A repo the agent
+main checkout's path in `~/.claude.json`). Until it's answered, `ls` shows the agent waiting for you. A repo the agent
 only builds against needs its files beside the worktree: a worktree of it, or a link to your
-checkout (remove links before `/clean`, which only removes the workspace folder once it's empty).
+checkout (remove links before `stop`, which only removes the workspace folder once it's empty).
 Workspaces
 separate files only: agents outside [containers](#containers) still share your home, `~/.claude`, the network and your git
 credentials.
@@ -439,17 +446,19 @@ agents-app                 app/             granted in src/runtime.rs
 ```
 
 ```
-rules/   agent-rules, a package: the events, which count, what an agent is by them (src/agent.rs), the
+rules/   agent-rules, a package: the events, which count, what an agent is by them (src/agent.rs), what a target is
+         (src/target.rs, which the runner and the command have too), the
          sync policy
 core/    the agent core's entry: composed with agent-rules, ntwk-sync, ntwk-peers, ntwk-causal, ntwk-client and ntwk-accepting
-runner/  the runner: reconciles the agents that name it with its tmux sessions, each tick; src/kind.rs reads kinds,
+runner/  the runner: reconciles the agents that name it with its tmux sessions, each tick; src/workspace.rs makes and
+         removes workspaces, src/kind.rs reads kinds,
          and src/container.rs makes, runs in and removes an agent's container
 controller/  the controller: what follows from an event, by rules
 app/     the root actor: the tree above, and restarts; it dies if it gives up on a child
-src/     the host: runtime.rs (the runtime and the root), lib.rs (App), main.rs (runner, terminal),
-         oneshot.rs (one command at a time), ticket.rs (`work --ticket`), migrate.rs (`migrate`)
+src/     the host: runtime.rs (the runtime and the root), lib.rs (App), main.rs (runner, controller),
+         oneshot.rs (one command at a time), ticket.rs (`work --ticket`)
 tests/   agents.rs: a front end and a runner, with real tmux on a socket of the test's own;
-         rules.rs: what counts, whoever wrote it, in any order; migrate.rs: moving from the old format;
+         rules.rs: what counts, whoever wrote it, in any order;
          activity.rs: what agents say they're doing;
          controller.rs: the cleanup rule, with the real ntwk-tickets;
          commands.rs: the one-shot commands, as processes, against such a runner;
@@ -473,21 +482,21 @@ UI in a tmux session).
 |---|---|---|
 | `fleet` (the genesis) | you: it makes you the owner | nothing else: every node of yours makes the same one |
 | `add` | the owner | a runner's key and name, or the coordinator's key |
-| `agent` | the owner, or a coordinator that was added | start one; its id is this event's: name, runner (a key that was added), what it runs (`claude-code` or `command`), directory or repos and base, prompt; what it's `for`, if anything (a ticket's id); if it's `in container`, and what it `reads` there; its `model`; the kind it's `of-kind` |
+| `agent` | the owner, or a coordinator that was added | start one; its id is this event's: name, runner (a key that was added), what it runs (`claude-code` or `command`), directory or repos ([targets](#work), as they were given) and base, prompt; what it's `for`, if anything (a ticket's id); if it's `in container`, and what it `reads` there; its `model`; the kind it's `of-kind` |
 
 And these about an agent, each naming it (`agent <id>`):
 
 | event | counts if written by | says |
 |---|---|---|
 | `briefed` | its runner, once, before it runs one with a kind | the brief it got and its sha256, and what holds for it: `in container`, `reads`, `model` |
-| `running` | its runner | its tmux session: how to attach; with repos, its workspace and branch; the tmux socket |
+| `running` | its runner | its tmux session: how to attach; with repos, its workspace and branch, and a note of what there is to know of that (a PR has no branch to push to); the tmux socket |
 | `activity` | its runner, when it changes | what it's doing: `working`, `idle`, `waiting`, `done`, `blocked` or `silent`, and a short note, or since when |
 | `stop` | whoever started it | stop it |
 | `crashed` | its runner | it was killed, and could be resumed (in a container): why |
 | `resume` | whoever started it, once it's crashed | go on with it |
 | `resumed` | its runner, by itself after the first crash, else after a `resume` | it's running again |
 | `ended` | its runner | why: `exited <status>`, `stopped`, `no such directory: ...`, `couldn't make its workspace: ...` |
-| `clean` | whoever started it, once it's ended | remove its workspace (`force yes` or `no`) |
+| `clean` | whoever started it, once it's ended | remove its workspace (`force yes` or `no`): `stop` writes both |
 | `cleaned` | its runner, once for each `clean` | `done`, or `kept: <why>` |
 
 - An event counts by what its author had seen, the events it follows: who had been added, and that the agent
@@ -504,34 +513,6 @@ And these about an agent, each naming it (`agent <id>`):
   missing, so a store from before this gets it by itself. A node whose key isn't there works as ever, and writes
   it once the key is back. [ntwk's accepting/README.md](https://github.com/colinrozzi/ntwk/blob/main/accepting/README.md)
   has the format.
-
-## Moving from the old format
-
-Before the fleet was a ntwk, each runner and each agent was a state machine of its own, in events a node now
-refuses. `migrate` reads old homes and writes the same as new events, each signed again by the key that signed
-it, into the runner's home (the terminal's, on a machine without a runner's key):
-
-```sh
-# with the runner and the terminals stopped, on every machine: old and new nodes don't sync. The agents
-# go on in their tmux sessions meanwhile. Leave containers/ and podman where they are
-cd ~/.local/share/ntwk-agents
-mkdir ../ntwk-agents.old && mv runner cli spare ../ntwk-agents.old/    # those of them there are
-ntwk-agents migrate --dry-run ../ntwk-agents.old                       # all but the writing
-ntwk-agents migrate ../ntwk-agents.old
-```
-
-- The old homes are only read. Before anything is written, the new rules read all of it in a folder of their
-  own, and it stops unless every runner and agent is as it was. One thing may differ, and is listed: which of
-  two things an agent said at once was the last, as only their ids said so.
-- Ids are new. An agent keeps its old one as another name: `stop <old id>` finds it, and `--json` has it as
-  `was`. Its session, workspace, branch and conversation are named by the old one and stay, so a runner that
-  starts again finds the agents it had running.
-- What didn't count is left, and listed; so are events whose past isn't there.
-- **An event whose key is on another machine** can't be signed here. A new event's id follows from the old one
-  and what that followed, so every machine works out the same ids. This one writes what it can sign, and says how
-  many it couldn't and whose; the other's come by syncing, once it has migrated too. Until then its agents show as
-  `starting` here.
-- **A host that runs [the app](#the-app-without-this-binary)** has to grant it the keys `ntwk-node-*` as well.
 
 ## Built to move
 

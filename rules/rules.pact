@@ -13,13 +13,13 @@
 //   kind add\nrunner <key>\nname <name>\n       by the owner: a runner, and what it's called
 //   kind add\ncoordinator <key>\n               by the owner: the agent that coordinates the others
 //
-//   kind agent\nname <name>\nrunner <key>\nrun <kind>\ndir <dir>\n[repos <repo> ...\nbase <ref>\n][for <id>\n][in <container|host>\n][reads <dir> ...\n][model <model>\n][of-kind <name>\n]nonce <n>\n[was <id>\n]\n<prompt>
+//   kind agent\nname <name>\nrunner <key>\nrun <kind>\ndir <dir>\n[repos <target> ...\nbase <ref>\n][for <id>\n][in <container|host>\n][reads <dir> ...\n][model <model>\n][of-kind <name>\n]nonce <n>\n[was <id>\n]\n<prompt>
 //                                               by the owner or the coordinator: start an agent, on a
 //                                               runner of the fleet. Its id is this event's. <kind> is
 //                                               claude-code (the prompt is its first message)
 //                                               or command (the prompt is the command line).
-//                                               With repos (full paths, or ~/ ones), it works in a
-//                                               workspace of its own: a worktree of each, from
+//                                               With repos (targets: see `repos` below), it works in a
+//                                               workspace of its own: a worktree of each, from its own base or PR, else
 //                                               <ref>, on a branch of its own; else in <dir>.
 //                                               for: a ticket of ntwk-tickets (these rules only keep
 //                                               it).
@@ -32,7 +32,7 @@
 //                                               says itself goes before those: also in host, not in a
 //                                               container
 //                                               was: the id it had before it was moved here from the
-//                                               format before this one (src/migrate.rs)
+//                                               format before this one
 //
 // and the ones about an agent, each with a line `agent <id>` after its kind:
 //
@@ -42,9 +42,10 @@
 //                                               brief's sha256; its first message is <brief>, then its
 //                                               prompt. The others are what holds for it, the start's
 //                                               own or else the kind's
-//   kind running\nsession <session>\n[workspace <dir>\nbranch <branch>\n][socket <path>\n]
+//   kind running\nsession <session>\n[workspace <dir>\nbranch <branch>\n[note <note>\n]][socket <path>\n]
 //                                               by its runner: it's running; attach to <session>,
-//                                               on tmux's socket <path>
+//                                               on tmux's socket <path>. <note>: what there is to know of its workspace,
+//                                               such as that a PR has no branch of origin's to push to
 //   kind activity\nis <what>\n[note <note>\n][since <seconds>\n]
 //                                               by its runner, while it runs: what it's doing.
 //                                               As it says itself: working; idle, its turn is over
@@ -116,13 +117,16 @@ record agent {
     note: string,
     // silent: since when, in seconds of Unix time, else ""
     since: string,
-    // with a workspace: its repos (full paths, or from the runner's home, ~/; space between), and
+    // with a workspace: its targets (space between), each a repo (its name on the runner, or its path there: a full
+    // one, or from the home there, ~/), and @<base> or #<PR> after it, or neither; and for those with neither,
     // where its worktrees start
     repos: string,
     base: string,
     // once running: the workspace, and its branch
     workspace: string,
     branch: string,
+    // what there is to know of it: that a PR's has no branch to push to. Or ""
+    workspace-note: string,
     // what it's for: an id (a ticket's), or ""
     for: string,
     // its workspace's removal: "", asked, asked force, done, or kept: <why>
@@ -307,7 +311,7 @@ exports {
     // became of an agent
     ntwk:agents/rules.announce: func(name: string) -> result<string, string>,
     ntwk:agents/rules.briefed: func(agent: string, brief-id: string, brief: string, within: string, reads: list<string>, model: string) -> result<string, string>,
-    ntwk:agents/rules.running: func(agent: string, session: string, workspace: string, branch: string, socket: string) -> result<string, string>,
+    ntwk:agents/rules.running: func(agent: string, session: string, workspace: string, branch: string, note: string, socket: string) -> result<string, string>,
     ntwk:agents/rules.activity: func(agent: string, activity: string, note: string, since: string) -> result<string, string>,
     ntwk:agents/rules.ended: func(agent: string, why: string) -> result<string, string>,
     ntwk:agents/rules.crashed: func(agent: string, why: string) -> result<string, string>,
