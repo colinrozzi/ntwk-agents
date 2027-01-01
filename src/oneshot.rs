@@ -12,7 +12,7 @@ use std::time::Duration;
 use ntwk_agents::{Agent, App, Options, Start, UNLISTED};
 
 use crate::ticket::Tickets;
-use crate::{attach, describe, home, named, pick_runner, repos_and_base, spares, there, where_, USAGE};
+use crate::{attach, describe, failing, failing_controllers, home, named, pick_runner, repos_and_base, spares, there, where_, USAGE};
 
 pub const COMMANDS: [&str; 8] = ["runners", "ls", "start", "run", "work", "resume", "stop", "clean"];
 
@@ -299,10 +299,23 @@ async fn runners(app: &App, json: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// What `ls --json` lists
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum Row<'a> {
+    Agent(&'a Agent),
+    Failing(&'a failing::Failing),
+}
+
 async fn ls(app: &App, json: bool) -> Result<(), String> {
     let agents = app.agents().await?;
+    let failing = failing_controllers();
     if json {
-        return print_json(&agents);
+        // after the agents, as an element with no `id`: what reads the list goes on working
+        return print_json(&agents.iter().map(Row::Agent).chain(failing.iter().map(Row::Failing)).collect::<Vec<_>>());
+    }
+    for f in &failing {
+        println!("{}", failing::describe(f));
     }
     for a in agents {
         println!("{}  {:<16} {:<11} {}  {}", &a.id[..12], a.name, a.run, where_(&a), describe(&a));

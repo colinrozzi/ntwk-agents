@@ -164,10 +164,16 @@ impl World {
 
     /// The controller, and what it logs goes in a file
     fn controller(&self, args: &[&str]) -> (Kill, PathBuf) {
+        self.controller_with(&tickets_bin(), args)
+    }
+
+    /// The same, with its ntwk-tickets at this path
+    fn controller_with(&self, tickets: &Path, args: &[&str]) -> (Kill, PathBuf) {
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let log = self.at(&format!("controller-{}.log", N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         let to = std::fs::File::create(&log).unwrap();
         let mut c = self.agents("controller", &[&["controller"][..], args].concat());
+        c.env("NTWK_TICKETS", tickets);
         (Kill(c.stdout(to.try_clone().unwrap()).stderr(to).spawn().unwrap()), log)
     }
 
@@ -304,6 +310,46 @@ async fn a_workspace_with_work_that_isnt_pushed_is_kept_and_its_ticket_says_so()
         w.until_logged(&log, &format!("{} left alone: its ticket says already that its workspace was kept", a.session)).await;
     }
     assert_eq!((w.comments(&dirty_t).await.len(), w.comments(&unpushed_t).await.len()), (1, 1));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_controller_that_loses_ntwk_tickets_says_so_in_ls_and_exits() {
+    let w = World::new("loud").await;
+    // linked, as it's installed, and the link dangles once what it's to is gone
+    let (link, gone) = (w.at("ntwk-tickets"), w.at("gone"));
+    std::os::unix::fs::symlink(&gone, &link).unwrap();
+    let json = async || -> Vec<Value> { serde_json::from_str(&finish(w.agents("controller", &["ls", "--json", "--timeout", "300"])).await).unwrap() };
+    let (a, _) = w.work("idler", "says working\nfinish\nsays idle done", &[]).await;
+
+    let before = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let (mut c, log) = w.controller_with(&link, &["--give-up", "2"]);
+    // at the first failure, and while it runs
+    w.until("the file that `ls` reads", async || w.at("controller/failing.json").exists().then_some(())).await;
+    assert!(c.0.try_wait().unwrap().is_none(), "it's tried again before it gives up");
+    let all = json().await;
+    let [agent, failing] = &all[..] else { panic!("{all:#?}") };
+    assert_eq!(agent["id"], a.id.as_str(), "the agents are as ever");
+    assert_eq!((&failing["controller"], &failing["status"]), (&"controller".into(), &"failing".into()));
+    let since = failing["since"].as_u64().unwrap();
+    assert!(since >= before && since < before + 300, "{failing}");
+    let error = failing["error"].as_str().unwrap();
+    assert!(error.contains("ntwk-tickets") && error.contains("No such file"), "{error}");
+    let table = finish(w.agents("controller", &["ls", "--timeout", "300"])).await;
+    let line = table.lines().next().unwrap();
+    assert!(line.starts_with("controller: failing since ") && line.ends_with(error), "{table}");
+
+    // then it exits, as failed, and `ls` still says so
+    let status = w.until("it has given up", async || c.0.try_wait().unwrap()).await;
+    assert_eq!(status.code(), Some(1));
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(text.contains(&format!("the controller gives up, as it failed 2 times in a row: {error}")), "{text}");
+    assert_eq!(json().await[1]["since"], since);
+
+    // once it's back, one that's started again does its job, and says no more
+    std::os::unix::fs::symlink(tickets_bin(), &gone).unwrap();
+    let (_again, _) = w.controller_with(&link, &["--give-up", "2"]);
+    w.until_agent("idler", "is cleaned up", |a| a.clean == "done").await;
+    w.until("`ls` has only the agent", async || Some(json().await).filter(|all| all.len() == 1)).await;
 }
 
 #[test]

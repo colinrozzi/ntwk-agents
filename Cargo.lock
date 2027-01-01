@@ -1758,6 +1758,7 @@ dependencies = [
 name = "ntwk-agents"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "ed25519-dalek",
  "ntwk-accepting",
  "ntwk-event",

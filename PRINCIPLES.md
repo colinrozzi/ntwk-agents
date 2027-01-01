@@ -198,3 +198,20 @@ How it does that is *decided in building, ticket t-7cd244e5249e*:
   that a workspace was kept, so one that's started again goes on, and says nothing twice.
 - **If the tickets may be out of date, it does nothing.** ntwk-tickets says so when it's alone, and a ticket may have been
   opened again since.
+
+## What can't do its job says so where people look
+
+A controller that fails shows in `ntwk-agents ls`, from the first failure until it works again. After ten in a row it exits, as
+failed. A line in a log tells nobody.
+
+**Why:** on 2027-01-01 the controller's ntwk-tickets was gone, and for 8 hours it logged that every 30 seconds, while systemd had
+it as active.
+
+**So:** something that runs by itself and retries has to have a place where its failure is seen, and an end to its retrying. It's
+tried once at the start too, so one that's set up wrong shows at once, and not when it's first needed.
+
+It's said in a file in the controller's home, not in the fleet. It isn't about an agent, and what the rules accept would need a
+new kind of event and a new version of them, on every node. A file can also be written when it's the node that fails. The cost: only `ls` on the
+controller's machine shows it. If controllers come to run where nobody runs `ls`, it belongs in the fleet.
+
+*Decided in building, ticket t-7acc8afae206.*
