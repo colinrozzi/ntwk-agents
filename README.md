@@ -125,8 +125,51 @@ coordinator started takes `--as coordinator`, and one you started can't be stopp
 It knows when it's done, what came of it and where its PR is. The runner knows only that it's idle, which
 it may be for days without ending, and would have to write to another app. So an agent that dies
 says nothing on the ticket, but its own record says how it ended. It needs `ntwk-tickets` on its
-runner's PATH, or `$NTWK_TICKETS`. The message tells it to leave the ticket's status to you, and `--as runner`
-can't set one: `ntwk-tickets merged`, which you run, makes a ticket `done` once its PRs are merged.
+runner's PATH, or `$NTWK_TICKETS`.
+
+**An agent ends by making its ticket done**, when it judges the work finished: `ntwk-tickets status --as runner <ticket>
+done`, which its first message tells it. It may, as the ticket is assigned to its runner. That takes an ntwk-tickets with
+[#13](https://github.com/colinrozzi/ntwk-tickets/pull/13); one from before refuses it. With [the controller](#the-controller)
+up, the agent is then stopped and its workspace cleaned.
+
+### The controller
+
+```sh
+ntwk-agents controller                      # leave it running: on any machine with your ntwk-tickets, and one is enough
+ntwk-agents controller --cleanup off        # the same, with the rule off
+ntwk-agents controller --as coordinator     # for the agents the coordinator started
+```
+
+does what follows from an event, by rules ([docs/controllers.md](docs/controllers.md)). There's one, `cleanup`: **when a
+ticket goes to done, the agent it was given to (`work --ticket`) is stopped, and its workspace cleaned.**
+
+- **Never before the ticket is done.** One that was done already when the agent was given it doesn't count, until it's made
+  done again.
+- **It lets an agent finish its turn**: one that's `working` is stopped once it isn't.
+- **Work isn't lost.** It never forces. A workspace with changes that aren't committed, or commits that aren't pushed, is
+  kept, and a comment on the ticket says so: why, where it is, and how to remove it.
+- **It logs all it does**, and why, on stdout: `cleanup: stopping fixer-1a2b3c: 8b307a55 made its ticket t-3f9a2c3f9a2c done`.
+  And, once for each, which agents it leaves alone though their ticket seems done.
+- **Only agents started by whoever it signs as**: you, or with `--as coordinator` the coordinator, as nobody else may stop
+  them. If you have both kinds, run both; each has a home of its own.
+- **When it looks:** when an agent's turn ends, which the fleet tells it; and every five minutes while there's an agent it may
+  be for, as you can make a ticket done too. It asks the `ntwk-tickets` on its PATH, or `$NTWK_TICKETS`, and needs a node
+  that stays up with your tickets (`ntwk-tickets keep`, or a keeper's). If that fails or may be behind, it does nothing, and tries again.
+- **The first time it's started**, agents whose tickets are done by then are cleaned up too.
+
+As a systemd user unit, `~/.config/systemd/user/ntwk-agents-controller.service`, turned on with `systemctl --user enable --now
+ntwk-agents-controller`, and off with `disable --now`, or for this rule alone with `--cleanup off`:
+
+```ini
+[Service]
+ExecStart=%h/.local/bin/ntwk-agents controller
+# it has to find ntwk-tickets
+Environment=NTWK_TICKETS=%h/.local/bin/ntwk-tickets
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
 
 ### Attaching
 
@@ -221,7 +264,7 @@ another (`../ntwk`) still works. The agent starts in the first:
 Its `running` event says where, so `/ls` shows it on every device. Stopping an agent keeps its
 workspace (its work is on that branch); `/clean` removes the worktrees, the branch and the folder,
 and the runner keeps it instead, saying why, if that would lose work: uncommitted changes, or
-commits that no other branch and no remote has. `/clean ... force` removes it anyway.
+commits that no other branch and no remote has (a branch the agent went over to in there isn't another). `/clean ... force` removes it anyway.
 
 When an agent ends, by itself or stopped, the runner removes the build output from its workspace: what
 git ignores in folders named `target` (see [Disk and builds](#disk-and-builds)). Nothing else goes
@@ -272,7 +315,8 @@ them up.
 ```sh
 ./build.sh                                  # target/release/ntwk-agents: needs nix, nothing else
 nix build                                   # the same, in result/bin/
-nix develop -c cargo test                   # the tests, after ./build.sh; they need tmux
+nix develop .#test -c cargo test            # the tests, after ./build.sh; they need tmux. (.#test has the real
+                                            #   ntwk-tickets, for tests/controller.rs; the others do without)
 nix develop                                 # the shell build.sh runs in: Rust, lld, ntwk-compose
 ```
 
@@ -293,10 +337,11 @@ another Theater, with types that don't match.
 
 `packages.<system>.app` is what the app runs, for another host to run it, as a machine's keeper does.
 It's a folder with the root, `agents-app.wasm`; the packages that spawns by name, `ntwk-node`,
-`agent-core` and `agent-runner` (each a `.wasm`); and `ntwk-node.toml`, which its setup takes last
+`agent-core`, `agent-runner` and `agent-controller` (each a `.wasm`); and `ntwk-node.toml`, which its setup takes last
 (app/app.pact). `src/runtime.rs` is the grant it needs. A runner whose agents may have containers is set up with
 `ntwk:agents/app.setup-with-containers`, granted running `ntwk-agents-podman` too; one set up with
-`ntwk:agents/app.setup`, as before, refuses them. Each has to be granted the keys `ntwk-node-*` beside yours and the runner's: its node makes one
+`ntwk:agents/app.setup`, as before, refuses them. A controller is set up with `ntwk:agents/app.setup-as-controller`, in a home
+of its own, granted running ntwk-tickets, and no runner's programs. Each has to be granted the keys `ntwk-node-*` beside yours and the runner's: its node makes one
 for itself (ntwk's docs/NODE-KEYS.md), and doesn't start without that. A host locks the app's home (`<home>/lock`),
 as this binary does, lists where the app syncs in `$NTWK_PEERS/agents`, and calls its
 `ntwk:agents/peers.add-peer` and `tick` (ntwk-syncer's `discover` does both).
@@ -333,8 +378,9 @@ NTWK_LOCAL_WASMS=$(realpath ../ntwk/build) ./build.sh       # and the same for n
 agents-app                 app/             granted in src/runtime.rs
   ├── ntwk-node            ntwk's node/manifest.toml
   ├── agent-core           core/manifest.toml: agent-rules + ntwk-sync + ntwk-peers + ntwk-causal + ntwk-client + ntwk-accepting
-  └── agent-runner         runner/manifest.toml (on a runner): tmux, test, git, rmdir, and
-                                               ntwk-agents-podman if it may; nothing else
+  ├── agent-runner         runner/manifest.toml (on a runner): tmux, test, git, rmdir, and
+  │                                            ntwk-agents-podman if it may; nothing else
+  └── agent-controller     controller/manifest.toml (on a controller): ntwk-tickets; nothing else
 ```
 
 ```
@@ -342,12 +388,14 @@ rules/   agent-rules, a package: the events, which count, what an agent is by th
          sync policy
 core/    the agent core's entry: composed with agent-rules, ntwk-sync, ntwk-peers, ntwk-causal, ntwk-client and ntwk-accepting
 runner/  the runner: reconciles the agents that name it with its tmux sessions, each tick
+controller/  the controller: what follows from an event, by rules
 app/     the root actor: the tree above, and restarts; it dies if it gives up on a child
 src/     the host: runtime.rs (the runtime and the root), lib.rs (App), main.rs (runner, terminal),
          oneshot.rs (one command at a time), ticket.rs (`work --ticket`), migrate.rs (`migrate`)
 tests/   agents.rs: a front end and a runner, with real tmux on a socket of the test's own;
          rules.rs: what counts, whoever wrote it, in any order; migrate.rs: moving from the old format;
          activity.rs: what agents say they're doing;
+         controller.rs: the cleanup rule, with the real ntwk-tickets;
          commands.rs: the one-shot commands, as processes, against such a runner;
          containers.rs: agents in containers, with a stand-in for podman;
          restarts.rs: the root's restarts, and giving up

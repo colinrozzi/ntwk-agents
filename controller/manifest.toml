@@ -1,0 +1,17 @@
+# What the controller runs with (built into the runtime as `agent-controller`): ntwk-tickets, to read tickets and to
+# comment on them. Fill in {tickets}: that program.
+name = "agent-controller"
+version = "0.1.0"
+package = "agent-controller"
+
+[[handler]]
+type = "self"
+
+# to call its core
+[[handler]]
+type = "rpc"
+
+[[handler]]
+type = "process"
+allowed_programs = ["{tickets}"]
+inherit_env = true

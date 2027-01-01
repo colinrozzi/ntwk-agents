@@ -1,6 +1,6 @@
 #!/bin/sh
 # Build ntwk-agents: the agent rules and the core's entry, composed with ntwk's packages into the
-# agent core; the runner; the root; then the ntwk-agents binary that embeds them and a node.
+# agent core; the runner; the controller; the root; then the ntwk-agents binary that embeds them and a node.
 #
 # Needs nix. Runs in the flake's dev shell, which has ntwk's packages. With tools/local-deps.sh on,
 # ntwk's and Theater's crates and ntwk's packages come from the checkouts beside this one.
@@ -17,8 +17,8 @@ fi
 out=wasm32-unknown-unknown/release
 
 # pack_types!(file = ...) doesn't tell cargo about its .pact file: touch so an edited one is read
-touch rules/src/lib.rs core/src/lib.rs runner/src/lib.rs app/src/lib.rs
-for d in rules core runner app; do
+touch rules/src/lib.rs core/src/lib.rs runner/src/lib.rs controller/src/lib.rs app/src/lib.rs
+for d in rules core runner controller app; do
     (cd $d && cargo build -q --release --target wasm32-unknown-unknown)
 done
 mkdir -p build

@@ -523,9 +523,14 @@ fn would_lose(w: &Workspace) -> Option<String> {
                 return Some(format!("uncommitted changes in {}", name));
             }
         }
-        // commits that only its branch has: on no other branch, and on no remote
+        // commits that only its branch has, or another it has gone over to: on no other branch, and on no remote
         let own = format!("--exclude={}", w.branch.trim_start_matches("refs/heads/"));
-        if let Ok((0, out, _)) = git(tree, &["log", "--oneline", "HEAD", "--not", &own, "--branches", "--remotes"]) {
+        let at = match git(tree, &["symbolic-ref", "--quiet", "--short", "HEAD"]) {
+            Ok((0, out, _)) => format!("--exclude={}", out.trim()),
+            // on no branch
+            _ => own.clone(),
+        };
+        if let Ok((0, out, _)) = git(tree, &["log", "--oneline", "HEAD", "--not", &own, &at, "--branches", "--remotes"]) {
             let n = out.lines().filter(|l| !l.trim().is_empty()).count();
             if n > 0 {
                 return Some(format!("{} commit{} in {} on no remote", n, if n == 1 { "" } else { "s" }, name));

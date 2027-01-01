@@ -37,7 +37,7 @@ impl Drop for Server {
 }
 
 fn opts(home: &Path, keys: &Path, runner: Option<RunnerOptions>) -> Options {
-    Options { home: home.to_path_buf(), keys: keys.to_path_buf(), sync: ntwk_syncer::free_address().unwrap(), runner, peers_dir: None, as_coordinator: false }
+    Options { home: home.to_path_buf(), keys: keys.to_path_buf(), sync: ntwk_syncer::free_address().unwrap(), runner, peers_dir: None, as_coordinator: false, controller: None }
 }
 
 /// A front end and a runner of mine (one key folder), connected

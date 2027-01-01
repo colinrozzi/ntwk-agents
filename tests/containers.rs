@@ -117,7 +117,7 @@ struct World {
 
 async fn app(dir: &Path) -> (App, String) {
     let options = RunnerOptions { name: "test".into(), socket: Some(dir.join("tmux").to_string_lossy().into_owned()), workspaces: None, containers: true, github_token: Some(dir.join("token")) };
-    let app = App::run(Options { home: dir.join("runner"), keys: dir.join("keys"), sync: ntwk_syncer::free_address().unwrap(), runner: Some(options), peers_dir: None, as_coordinator: false }).await.unwrap();
+    let app = App::run(Options { home: dir.join("runner"), keys: dir.join("keys"), sync: ntwk_syncer::free_address().unwrap(), runner: Some(options), peers_dir: None, as_coordinator: false, controller: None }).await.unwrap();
     for _ in 0..150 {
         if let Some(r) = app.runners().await.unwrap().first() {
             return (app, r.key.clone());
@@ -142,7 +142,7 @@ impl World {
         let home = dir.join("runner2");
         copy(&dir.join("runner/node"), &home.join("node"));
         let options = RunnerOptions { name: "test".into(), socket: Some(dir.join("tmux").to_string_lossy().into_owned()), workspaces: None, containers: true, github_token: None };
-        App::run(Options { home, keys: dir.join("keys"), sync: ntwk_syncer::free_address().unwrap(), runner: Some(options), peers_dir: None, as_coordinator: false }).await.unwrap()
+        App::run(Options { home, keys: dir.join("keys"), sync: ntwk_syncer::free_address().unwrap(), runner: Some(options), peers_dir: None, as_coordinator: false, controller: None }).await.unwrap()
     }
 
     fn work(&self) -> PathBuf {

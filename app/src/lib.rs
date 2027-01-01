@@ -1,7 +1,7 @@
 //! ntwk-agents' root actor: see app.pact.
 //!
 //! Its children are spawned from manifests that live beside their actors (`core/`,
-//! `runner/`; the node's, from ntwk-host, through setup), with the blanks filled in; each asks for a share of what this actor was
+//! `runner/`, `controller/`; the node's, from ntwk-host, through setup), with the blanks filled in; each asks for a share of what this actor was
 //! granted, and Theater refuses a child that asks for more.
 
 #![no_std]
@@ -39,15 +39,29 @@ fn monitor(subject: String) -> Result<(), String>;
 
 const CORE_MANIFEST: &str = include_str!("../../core/manifest.toml");
 const RUNNER_MANIFEST: &str = include_str!("../../runner/manifest.toml");
+const CONTROLLER_MANIFEST: &str = include_str!("../../controller/manifest.toml");
 
 /// The most times a child is started again before this gives up on it
 const MAX_RESTARTS: u32 = 5;
+
+/// How long the controller may take over a tick, in milliseconds: it runs ntwk-tickets, at most twice
+const CONTROLLER_PATIENCE: u64 = 100_000;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Kind {
     Node,
     Core,
     Runner,
+    Controller,
+}
+
+/// To be a controller
+#[derive(Clone)]
+struct Controls {
+    /// ntwk-tickets, as it's run
+    tickets: String,
+    /// whether that rule is on
+    cleanup: bool,
 }
 
 struct State {
@@ -63,9 +77,12 @@ struct State {
     containers: Option<String>,
     /// its core signs as the coordinator, with a key of its own
     as_coordinator: bool,
+    /// it's a controller
+    controls: Option<Controls>,
     node: String,
     core: String,
     runner: String,
+    controller: String,
     /// children this actor stopped itself: their end isn't a failure
     stopping: Vec<String>,
     restarts: u32,
@@ -109,7 +126,19 @@ fn readable(m: &str) -> String {
 }
 
 fn call(actor: &str, f: &str, args: Vec<Value>) -> Result<Value, String> {
-    let opts = Value::Option { inner_type: ValueType::U64, value: None };
+    call_within(None, actor, f, args)
+}
+
+/// The same, with its own limit, in milliseconds (none: Theater's, 30 s)
+fn call_within(limit: Option<u64>, actor: &str, f: &str, args: Vec<Value>) -> Result<Value, String> {
+    let opts = match limit {
+        None => Value::Option { inner_type: ValueType::U64, value: None },
+        Some(ms) => {
+            let ms = Value::Option { inner_type: ValueType::U64, value: Some(Box::new(Value::U64(ms))) };
+            let options = Value::Record { type_name: "call-options".to_string(), fields: vec![("timeout-ms".to_string(), ms)] };
+            Value::Option { inner_type: options.infer_type(), value: Some(Box::new(options)) }
+        }
+    };
     match rpc_call(actor.to_string(), f.to_string(), Value::Tuple(args), opts) {
         Value::Result { value: Ok(v), .. } => Ok(*v),
         Value::Result { value: Err(e), .. } => Err(match *e {
@@ -179,6 +208,17 @@ fn start_runner() -> Result<(), String> {
     call(&id, "ntwk:agents/runner.setup", vec![s(&core), s(&name), s(&socket), s(&workspaces), Value::Bool(containers.is_some()), s(&containers.unwrap_or_default())]).map(|_| ())
 }
 
+fn start_controller() -> Result<(), String> {
+    let (core, as_coordinator, controls) = STATE.with(|st| (st.core.clone(), st.as_coordinator, st.controls.clone()));
+    let Some(c) = controls else { return Ok(()) };
+    if c.tickets.is_empty() || c.tickets.contains(['"', '\\', '\n']) {
+        return Err(format!("{:?} can't be ntwk-tickets", c.tickets));
+    }
+    let id = spawn(CONTROLLER_MANIFEST.replace("{tickets}", &c.tickets))?;
+    STATE.with_mut(|st| st.controller = id.clone());
+    call(&id, "ntwk:agents/controller.setup", vec![s(&core), s(&c.tickets), Value::Bool(as_coordinator), Value::Bool(c.cleanup)]).map(|_| ())
+}
+
 /// Stop a child this actor is about to replace
 fn stop(id: &str) {
     if id.is_empty() {
@@ -202,14 +242,17 @@ fn restart(kind: Kind) -> Result<(), String> {
         stop(&get(|st| st.core.clone()));
         start_node()?;
     }
-    if kind != Kind::Runner {
+    if matches!(kind, Kind::Node | Kind::Core) {
         stop(&get(|st| st.runner.clone()));
+        stop(&get(|st| st.controller.clone()));
         if kind == Kind::Core {
             STATE.with_mut(|st| st.core.clear());
         }
         start_core()?;
     }
-    start_runner()
+    // it has one of these, or neither
+    start_runner()?;
+    start_controller()
 }
 
 // ── exports ─────────────────────────────────────────────────────────────────
@@ -234,8 +277,13 @@ fn setup_as_coordinator(home: String, sync: String, node_manifest: String) -> Va
     set_up(State { as_coordinator: true, ..fresh(home, sync, node_manifest) })
 }
 
+#[export(name = "ntwk:agents/app.setup-as-controller")]
+fn setup_as_controller(home: String, sync: String, tickets: String, as_coordinator: bool, cleanup: bool, node_manifest: String) -> Value {
+    set_up(State { as_coordinator, controls: Some(Controls { tickets, cleanup }), ..fresh(home, sync, node_manifest) })
+}
+
 fn fresh(home: String, sync: String, node_manifest: String) -> State {
-    State { node_manifest, home, sync, runner_name: String::new(), socket: String::new(), workspaces: String::new(), containers: None, as_coordinator: false, node: String::new(), core: String::new(), runner: String::new(), stopping: Vec::new(), restarts: 0 }
+    State { node_manifest, home, sync, runner_name: String::new(), socket: String::new(), workspaces: String::new(), containers: None, as_coordinator: false, controls: None, node: String::new(), core: String::new(), runner: String::new(), controller: String::new(), stopping: Vec::new(), restarts: 0 }
 }
 
 fn set_up(state: State) -> Value {
@@ -244,6 +292,7 @@ fn set_up(state: State) -> Value {
         start_node()?;
         start_core()?;
         start_runner()?;
+        start_controller()?;
         Ok(Value::String(get(|st| st.core.clone())))
     })();
     answer(r, ValueType::String)
@@ -270,10 +319,12 @@ fn add_peer(address: String) -> Value {
 #[export(name = "ntwk:agents/peers.tick")]
 fn tick() -> Value {
     let r = to_core("tick", vec![]).map(|_| ());
-    let runner = if STATE.is_set() { get(|st| st.runner.clone()) } else { String::new() };
-    if !runner.is_empty() {
-        if let Err(e) = call(&runner, "ntwk:agents/runner.tick", vec![]) {
-            log(format!("agents-app: runner: {}", e));
+    let (runner, controller) = if STATE.is_set() { STATE.with(|st| (st.runner.clone(), st.controller.clone())) } else { Default::default() };
+    for (child, what, patience) in [(runner, "runner", None), (controller, "controller", Some(CONTROLLER_PATIENCE))] {
+        if !child.is_empty() {
+            if let Err(e) = call_within(patience, &child, &format!("ntwk:agents/{}.tick", what), vec![]) {
+                log(format!("agents-app: {}: {}", what, e));
+            }
         }
     }
     unit(r)
@@ -304,6 +355,8 @@ fn handle_actor_event(subject: String, event_type: String, _data: Vec<u8>) -> Va
             Some(Kind::Core)
         } else if subject == st.runner {
             Some(Kind::Runner)
+        } else if subject == st.controller {
+            Some(Kind::Controller)
         } else {
             None
         };

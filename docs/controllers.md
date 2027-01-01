@@ -1,6 +1,6 @@
 # Agents drive state machines to a state
 
-A design, not built yet. Colin, 2026-12-31: "our agents should be responsible for driving a state machine
+A design, of which the [first rule](#first-steps) is built: cleanup. Colin, 2026-12-31: "our agents should be responsible for driving a state machine
 to a specific state. By moving everything into state machines that we track through the system and through
 ntwks, we can build an inspectable, event based system ... The inspiration here are the classic cybernetic
 systems."
@@ -10,7 +10,7 @@ systems."
 An agent is a controller. It's given a state machine and the state to bring it to, and it works until it
 gets there.
 
-- **Setpoint:** the state it's for. For a ticket: a change that does the ticket, merged, and the ticket done.
+- **Setpoint:** the state it's for. For a ticket: the ticket done.
 - **Sensor:** the ntwks it reads. Where the ticket is, and where its change is: open, checks running or failed,
   reviewed, merged (the changes ntwk, a project of its own).
 - **Actuator:** what it does about the difference: write code, push, answer a review, fix a failed check.
@@ -20,9 +20,9 @@ into a pr, and seeing that pr through to completion".
 
 ## What follows from it
 
-**Done is seen, not said.** Today an agent says it's done, and someone checks. Here an agent is over when its
-state machine is at its setpoint, as the ntwks show: the change merged, the ticket done. Anyone can see that,
-and nobody has to believe it.
+**Done is said by whoever does the work.** Colin, 2027-01-01: "I'm thinking perhaps a ticket is the agents unit of work",
+and "I think it makes a lot of sense for the implementor of something to be the one to say when something is done". So an
+agent makes its own ticket done when it judges the work finished, and that's how it ends.
 
 **Nobody polls.** What happens to a change comes as events. An agent waiting on its checks is woken by their
 result; it doesn't ask GitHub every few seconds.
@@ -31,7 +31,7 @@ result; it doesn't ask GitHub every few seconds.
 
 - a change is open for review: start a review agent, with the change and the ticket, not its author's reasoning
 - a check failed: wake the change's agent, with what failed
-- a change merged: the ticket is done; the agent's container and its resources go, which makes room for the next
+- a ticket is done: its agent is stopped, and its workspace goes, which makes room for the next
 - a Theater change is open: tell Colin
 
 The rules are in one place, an actor that follows the ntwks, as keeper follows its list. What the system does
@@ -48,10 +48,16 @@ change it makes. Another agent doesn't push to that change; a review agent owns 
 - What an agent does that's stuck: a setpoint it can't reach (the ticket is wrong, the change keeps failing).
   It says so as an event, and waits; a rule can tell someone.
 - How the runner's own lifecycle state machine (this repo's events) and the ticket's fit together: likely the
-  agent's events say which ticket, and its end is the ticket's setpoint seen.
+  agent's events say which ticket, and its end follows from the ticket being done.
 
 ## First steps
 
-1. The changes ntwk, read-only, with GitHub as its first source (its own project).
-2. The coordinator and agents wait on it instead of polling GitHub.
-3. The rules actor, with two rules: a review agent when a change opens, cleanup when it merges.
+Colin, 2027-01-01: "lets just do the cleanup for right now".
+
+1. The rules actor, with one rule, cleanup: when a ticket goes to done, the agent it was given to is stopped, and its
+   workspace cleaned. It reads the tickets ntwk. It needs nothing of a change, so PRs aren't linked to agents for now, and
+   the git ntwk isn't needed. *Built: [controller/](../controller/controller.pact), `ntwk-agents controller`.*
+
+Later, and not scoped yet: the coordinator and agents waiting on the git ntwk
+([git-ntwk](https://github.com/colinrozzi/git-ntwk), the changes ntwk of this design) instead of polling GitHub, and a rule
+that starts a review agent when a change opens.
