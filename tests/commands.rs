@@ -85,7 +85,7 @@ impl World {
             home: self.at(&format!("runner-{name}")),
             keys: self.at(keys),
             sync: ntwk_syncer::free_address().unwrap(),
-            runner: Some(RunnerOptions { name: name.into(), socket: Some(self.socket.clone()), kinds: Some(self.at("kinds")), ..RunnerOptions::default() }),
+            runner: Some(RunnerOptions { name: name.into(), socket: Some(self.socket.clone()), home: Some(self.at("")), ..RunnerOptions::default() }),
             peers_dir: Some(self.at("peers/agents")),
             as_coordinator: false,
             controller: None,
@@ -477,7 +477,7 @@ async fn a_ticket_that_cannot_be_handed_over_starts_no_agent() {
 
 /// Make a kind on the runner
 fn kind(w: &World, name: &str, files: &[(&str, &str)]) -> PathBuf {
-    let dir = w.at("kinds").join(name);
+    let dir = w.at(".config/ntwk-agents/kinds").join(name);
     std::fs::create_dir_all(&dir).unwrap();
     for (file, text) in files {
         std::fs::write(dir.join(file), text).unwrap();
@@ -555,8 +555,8 @@ async fn a_kind_that_is_not_there_or_says_something_wrong_is_an_error() {
         ("misspelled", "misspelled/kind.toml: there's no contianer"),
         ("mistyped", "mistyped/kind.toml: container is true or false"),
         ("broken", "broken/kind.toml: TOML parse error"),
-        // a grant on the folder of kinds isn't one on what a link there leads to
-        ("linked", "brief.md' escapes the sandbox root via a symlink"),
+        // what may be read is the folder of kinds, and not what a link there leads to
+        ("linked", "brief.md' is outside the allowed-paths"),
         ("astray", "a folder to read is a full path"),
         ("../kinds/broken", "a kind is a folder's name"),
     ] {
@@ -585,8 +585,8 @@ async fn paths_are_the_runners_and_relative_ones_are_refused() {
     }
     assert!(w.json("ls").await.is_empty(), "nothing was asked for");
 
-    // ~ is the home of the runner, which runs in this process
-    let home = std::env::var("HOME").unwrap();
+    // ~ is the home its runner was given
+    let home = w.at("home").parent().unwrap().to_string_lossy().into_owned();
     let o = elsewhere(&["run", "--timeout", "300", "home", "~", "sleep", "300"]).await;
     assert!(o.status.success(), "{o:?}");
     let pane = format!("={}:", session(&out(&o)));

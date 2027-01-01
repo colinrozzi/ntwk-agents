@@ -1,8 +1,8 @@
-//! Agents in containers: a runner, real tmux, and the real podman/ntwk-agents-podman, but with a
-//! `podman` that's a script (its containers are files, and what's run in one runs here), and a
-//! `claude` that's one too. So: what the runner and that program do, not what podman does. Everything
-//! of yours they'd touch is in a home of the test's. With real podman, and Claude Code:
-//! docs/podman.md.
+//! Agents in containers: a runner and real tmux, but with a `podman` that's a script (its containers
+//! are files, and what's run in one runs here, with what's mounted there where it is here), and a
+//! `claude` that's one too. So: what the runner does, and what's in the image (podman/room.rs, runner/src/home.sh),
+//! not what podman does. Everything of yours they'd touch is in a home of the test's. With real podman, and
+//! Claude Code: docs/podman.md.
 #![cfg(target_os = "linux")]
 
 use std::os::unix::fs::PermissionsExt;
@@ -12,36 +12,65 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use ntwk_agents::{Agent, App, Options, RunnerOptions, Start};
+use ntwk_host::theater::chain::ChainEvent;
+use ntwk_host::theater::id::TheaterId;
+use ntwk_host::theater::messages::TheaterCommand;
 
 /// `run` keeps its arguments; `exec` runs the command here, until its container is gone, as podman
-/// would: with 137
+/// would: with 137. It notes all it's given, and says, in `calls`
 const PODMAN: &str = r#"#!/usr/bin/env bash
 at=$PODMAN_AT; mkdir -p "$at"
+printf '%s\n' "$@" >> "$at/../calls"
+# a command, as in the container that was made with these arguments
+inside() {
+  local args=$1 from to key value; shift
+  local -A mounts
+  while read -r option; do
+    case $option in
+      -v) read -r value; from=${value%%:*}; to=${value#*:}; mounts[${to%:ro}]=$from ;;
+      -e) read -r value; key=${value%%=*}; [ "$key" = "$value" ] || { value=${value#*=}; envs[$key]=$value; } ;;
+      -w) read -r value; cd "$value" ;;
+      localhost/*) break ;;
+    esac
+  done < "$args"
+  for key in "${!envs[@]}"; do value=${envs[$key]}; export "$key=${mounts[$value]:-$value}"; done
+  [ "$1" != /bin/ntwk-agents-room ] || { shift; set -- "$ROOM" "$@"; }
+  exec "$@"
+}
+declare -A envs
 cmd=$1; shift
 case $cmd in
-  image) [ -e "$at/../image" ] ;;
+  load) [ -e "$2" ] || { echo "Error: no such file $2" >&2; exit 125; }; echo "Loaded image: localhost/ntwk-agent:test" | tee -a "$at/../calls" ;;
   images) ;;
-  load) cat > "$at/../image" ;;
   run)
     all=("$@")
-    while [ $# -gt 0 ]; do case $1 in --name) name=$2 ;; ntwk-runner=*) runner=${1#*=} ;; esac; shift; done
-    [ ! -e "$at/../broken" ] || { echo "Error: it's broken" >&2; exit 126; }
-    printf '%s\n' "${all[@]}" > "$at/$name.args"; echo "$runner" > "$at/$name" ;;
+    while [[ $1 != localhost/* ]]; do case $1 in --name) name=$2 ;; ntwk-runner=*) runner=${1#*=} ;; esac; shift; done
+    shift
+    printf '%s\n' "${all[@]}" > "$at/$name.$$"
+    case " ${all[*]} " in *" --rm "*) inside "$at/$name.$$" "$@" ;; esac
+    mv "$at/$name.$$" "$at/$name.args"; echo "$runner" > "$at/$name" ;;
   exec)
-    while :; do case $1 in -it | --detach-keys=) shift ;; -e) case $2 in *=*) export "$2" ;; esac; shift 2 ;; *) break ;; esac; done
+    while :; do case $1 in -it | --detach-keys=) shift ;; -e) shift 2 ;; *) break ;; esac; done
     name=$1; shift
-    [ "$1" != sed ] || { cat "$at/../oom" 2>/dev/null; exit; }
-    HOME=$NTWK_AGENTS_CONTAINERS/${name#ntwk-}/home "$@" & child=$!
+    [ -e "$at/$name" ] || { echo "Error: no such container" >&2; exit 125; }
+    [ "$1" != sed ] || { cat "$at/$name.oom" 2>/dev/null; exit; }
+    (inside "$at/$name.args" "$@") & child=$!
     while kill -0 $child 2>/dev/null; do
       [ -e "$at/$name" ] || { kill -9 $child; wait $child; exit 137; }
       sleep 0.1
     done
     wait $child ;;
   container) [ -e "$at/${!#}" ] && echo true ;;
-  ps) for f in "$at"/*; do case $f in *.args) ;; *) grep -qx "${3#*runner=}" "$f" && basename "$f" ;; esac; done; : ;;
+  ps) for f in "$at"/*; do case ${f##*/} in *.*) ;; *) grep -qx "${3#*runner=}" "$f" && basename "$f" ;; esac; done; : ;;
   rm) for n; do case $n in ntwk-*) rm -f "$at/$n" ;; esac; done ;;
+  unshare) unshare -r "$@" ;;
   *) echo "podman $cmd?" >&2; exit 1 ;;
 esac
+"#;
+
+/// The slice that agents are in, which is files here too: it's a folder from /sys/fs/cgroup
+const SYSTEMCTL: &str = r#"#!/bin/sh
+[ "$2" != show ] || echo "/../../..$PODMAN_AT/../cgroups/agents"
 "#;
 
 /// Says what it was given, then does what `do` says, once
@@ -49,13 +78,15 @@ const CLAUDE: &str = r#"#!/usr/bin/env bash
 printf '%s\n' "$@" > ~/claude-args; echo "${GH_TOKEN:-none}" > ~/claude-token
 while :; do
   if [ -e do ]; then what=$(cat do); rm do; case $what in
-    die) kill -9 $$ ;; exit) exit 3 ;; *) echo "$what" > ~/.ntwk-activity.new; mv ~/.ntwk-activity.new ~/.ntwk-activity ;;
+    die) kill -9 $$ ;; exit) exit 3 ;;
+    pipe) rm -f ~/.ntwk-activity; mkfifo ~/.ntwk-activity ;; link) ln -sf "$PWD/note" ~/.ntwk-activity ;; *) echo "$what" > ~/.ntwk-activity.new; mv ~/.ntwk-activity.new ~/.ntwk-activity ;;
   esac; fi
   sleep 0.1
 done
 "#;
 
-/// This process's home and PATH, which the runner and tmux get theirs from
+/// This process's home and PATH, which the runner and tmux get theirs from. What's yours there is none of
+/// the runner's business: each has a home of its own
 fn home() -> &'static Path {
     static HOME: OnceLock<tempfile::TempDir> = OnceLock::new();
     HOME.get_or_init(|| {
@@ -63,26 +94,18 @@ fn home() -> &'static Path {
         let home = dir.path().canonicalize().unwrap();
         let bin = home.join("bin");
         std::fs::create_dir(&bin).unwrap();
-        let load = "#!/bin/sh\necho image\n";
-        for (name, script) in [("podman", PODMAN), ("claude", CLAUDE), ("systemctl", "#!/bin/sh\n[ \"$2\" != show ] || echo /agents\n"), ("load", load), ("ntwk-agents", "#!/bin/sh\n")] {
+        for (name, script) in [("podman", PODMAN), ("claude", CLAUDE), ("systemctl", SYSTEMCTL), ("ntwk-agents", "#!/bin/sh\n")] {
             std::fs::write(bin.join(name), script).unwrap();
             std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        // copies, side by side as they're installed
-        for (from, name) in [(concat!(env!("CARGO_MANIFEST_DIR"), "/podman/ntwk-agents-podman"), "ntwk-agents-podman"), (env!("CARGO_BIN_EXE_ntwk-agents-room"), "ntwk-agents-room")] {
-            std::fs::copy(from, bin.join(name)).unwrap();
-        }
         std::fs::create_dir_all(home.join("cgroups/agents")).unwrap();
-        std::env::set_var("NTWK_CGROUPS", home.join("cgroups"));
+        std::fs::write(home.join("image"), "").unwrap();
         agents_use(&home, 1);
-        std::fs::write(home.join(".claude.json"), r#"{"theme": "dark", "projects": {"/secret": {"hasTrustDialogAccepted": true}}}"#).unwrap();
         std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()));
         std::env::set_var("HOME", &home);
         std::env::set_var("PODMAN_AT", home.join("podman"));
-        std::env::set_var("NTWK_AGENTS_CONTAINERS", home.join("containers"));
-        std::env::set_var("NTWK_AGENT_IMAGE", "localhost/ntwk-agent:test");
-        std::env::set_var("NTWK_AGENT_LOAD", bin.join("load"));
-        for unset in ["NTWK_KEYS", "NTWK_PEERS", "NTWK_AGENTS_CACHE", "GH_TOKEN"] {
+        std::env::set_var("ROOM", env!("CARGO_BIN_EXE_ntwk-agents-room"));
+        for unset in ["NTWK_KEYS", "NTWK_PEERS", "GH_TOKEN"] {
             std::env::remove_var(unset);
         }
         dir
@@ -115,9 +138,12 @@ struct World {
     _server: Server,
 }
 
+fn options(dir: &Path) -> RunnerOptions {
+    RunnerOptions { name: "test".into(), socket: Some(dir.join("tmux").to_string_lossy().into_owned()), workspaces: None, home: Some(dir.canonicalize().unwrap()) }
+}
+
 async fn app(dir: &Path) -> (App, String) {
-    let options = RunnerOptions { name: "test".into(), socket: Some(dir.join("tmux").to_string_lossy().into_owned()), workspaces: None, containers: true, github_token: Some(dir.join("token")), kinds: Some(dir.join("kinds")) };
-    let app = App::run(Options { home: dir.join("runner"), keys: dir.join("keys"), sync: ntwk_syncer::free_address().unwrap(), runner: Some(options), peers_dir: None, as_coordinator: false, controller: None }).await.unwrap();
+    let app = App::run(Options { home: dir.join("runner"), keys: dir.join("keys"), sync: ntwk_syncer::free_address().unwrap(), runner: Some(options(dir)), peers_dir: None, as_coordinator: false, controller: None }).await.unwrap();
     for _ in 0..150 {
         if let Some(r) = app.runners().await.unwrap().first() {
             return (app, r.key.clone());
@@ -132,6 +158,9 @@ impl World {
         home();
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("work")).unwrap();
+        std::fs::create_dir_all(dir.path().join(CONFIG)).unwrap();
+        std::fs::write(dir.path().join(".claude.json"), r#"{"theme": "dark", "projects": {"/secret": {"hasTrustDialogAccepted": true}}}"#).unwrap();
+        set(dir.path(), "");
         let (app, key) = app(dir.path()).await;
         World { app, key, _server: Server(dir.path().join("tmux")), dir }
     }
@@ -141,8 +170,12 @@ impl World {
         let dir = self.dir.path();
         let home = dir.join("runner2");
         copy(&dir.join("runner/node"), &home.join("node"));
-        let options = RunnerOptions { name: "test".into(), socket: Some(dir.join("tmux").to_string_lossy().into_owned()), workspaces: None, containers: true, github_token: None, kinds: None };
-        App::run(Options { home, keys: dir.join("keys"), sync: ntwk_syncer::free_address().unwrap(), runner: Some(options), peers_dir: None, as_coordinator: false, controller: None }).await.unwrap()
+        App::run(Options { home, keys: dir.join("keys"), sync: ntwk_syncer::free_address().unwrap(), runner: Some(options(dir)), peers_dir: None, as_coordinator: false, controller: None }).await.unwrap()
+    }
+
+    /// An agent's folder
+    fn state(&self, a: &Agent) -> PathBuf {
+        self.dir.path().join(".local/share/ntwk-agents/containers").join(&a.session)
     }
 
     fn work(&self) -> PathBuf {
@@ -182,8 +215,12 @@ fn container(a: &Agent) -> PathBuf {
     home().join("podman").join(format!("ntwk-{}", a.session))
 }
 
-fn state(a: &Agent) -> PathBuf {
-    home().join("containers").join(&a.session)
+const CONFIG: &str = ".config/ntwk-agents";
+
+/// What a runner makes containers with: its runner.toml, with these lines more
+fn set(its_home: &Path, more: &str) {
+    let h = home().display();
+    std::fs::write(its_home.join(CONFIG).join("runner.toml"), format!("image = \"{h}/image\"\nprograms = [\"{h}/bin/claude\", \"{h}/bin/ntwk-agents\"]\n{more}")).unwrap();
 }
 
 fn read(p: impl AsRef<Path>) -> String {
@@ -204,7 +241,8 @@ async fn until_says(p: PathBuf, what: &str) -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_agent_in_a_container_from_start_to_clean() {
     let w = World::new().await;
-    std::fs::write(w.dir.path().join("token"), "ghp_test\n").unwrap();
+    std::fs::write(w.dir.path().join(CONFIG).join("github-token"), "ghp_test\n").unwrap();
+    let mut chain = chain(&w.app).await;
     std::fs::create_dir(w.dir.path().join("data")).unwrap();
     let data = w.dir.path().join("data").to_string_lossy().into_owned();
     // as long as a ticket makes it (src/ticket.rs): tmux still takes the whole command
@@ -215,44 +253,81 @@ async fn an_agent_in_a_container_from_start_to_clean() {
 
     let args = read(container(&a).with_extension("args"));
     let has = |x: &str| args.contains(x);
-    for limit in ["--memory\n8g\n", "--memory-swap\n10737418240\n", "--cpus\n4\n", "--pids-limit\n2048\n", "--cgroup-parent\nntwkagents.slice\n", "--read-only\n"] {
+    for limit in ["--memory\n8589934592\n", "--memory-swap\n10737418240\n", "--cpus\n4\n", "--pids-limit\n2048\n", "--cgroup-parent\nntwkagents.slice\n", "--read-only\n"] {
         assert!(has(limit), "{limit:?} in {args}");
     }
     let work = w.work();
     assert!(has(&format!("-v\n{0}:{0}\n", work.display())) && has(&format!("-v\n{data}:{data}:ro\n")), "{args}");
     assert!(!args.contains("ghp_test"), "podman isn't told the token");
-    // its builds' compilers and tests go through what has them wait for room (tests/room.rs)
-    for with in ["RUSTC_WRAPPER=/run/ntwk-agents-room\n", "NTWK_ROOM_THEN=/bin/sccache\n", "_UNKNOWN_LINUX_GNU_RUNNER=/run/ntwk-agents-room --\n", ":/run/ntwk-agents:ro\n"] {
+    // what has its builds wait for room (tests/room.rs) is told where that's measured
+    for with in ["NTWK_ROOM_CGROUP=/run/ntwk-agents/cgroup\n", "NTWK_ROOM_AGENT=8589934592\n", ":/run/ntwk-agents/cgroup:ro\n"] {
         assert!(has(with), "{with:?} in {args}");
     }
 
     // and it has the apps it may report and ask for another agent with, where the host has them
-    assert!(has(&format!("-v\n{0}:{0}:ro\n", home().join("bin/ntwk-agents").display())), "{args}");
+    assert!(has(&format!("-v\n{}:/run/host/bin/ntwk-agents:ro\n", home().join("bin/ntwk-agents").display())), "{args}");
 
     // Claude Code has its first message and the token, and ~/.claude.json without other projects
-    let given = until_says(state(&a).join("home/claude-args"), "hello there").await;
+    let given = until_says(w.state(&a).join("home/claude-args"), "hello there").await;
     assert!(given.starts_with("--session-id\n") && !given.contains("dangerously") && !given.contains("permission-mode"), "{given}");
-    assert_eq!(until_says(state(&a).join("home/claude-token"), "\n").await, "ghp_test\n");
-    let json = read(state(&a).join("home/.claude.json"));
+    assert_eq!(until_says(w.state(&a).join("home/claude-token"), "\n").await, "ghp_test\n");
+    let json = read(w.state(&a).join("home/.claude.json"));
     assert!(json.contains("dark") && !json.contains("/secret"), "{json}");
 
     // what it says it's doing comes out of the container
     w.tell("idle all \"done\" ✓;");
     w.until(&id, "idle", |a| a.activity == "idle" && a.note == "all \"done\" ✓;").await;
 
+    // all that the runner does and is told is in its chain: what's secret isn't, nor is any of it podman's to tell
+    let (mut kept, calls) = (Vec::new(), read(home().join("calls")));
+    while let Ok(event) = chain.try_recv() {
+        kept.push(String::from_utf8_lossy(&event.1.data).into_owned());
+    }
+    for there in ["Loaded image: localhost/ntwk-agent:test", "all \\\"done"] {
+        assert!(kept.iter().any(|e| e.contains(there) || e.contains(&there.replace('\\', ""))), "the chain has what it's told: {there}");
+    }
+    for secret in ["ghp_test", "/secret"] {
+        assert!(!kept.iter().any(|e| e.contains(secret)) && !calls.contains(secret), "{secret}");
+    }
+
+    // downloads are often in folders that can't be written
+    std::fs::create_dir(w.state(&a).join("home/registry")).unwrap();
+    std::fs::write(w.state(&a).join("home/registry/file"), "").unwrap();
+    std::fs::set_permissions(w.state(&a).join("home/registry"), std::fs::Permissions::from_mode(0o555)).unwrap();
+
     w.app.stop(&id).await.unwrap();
     assert_eq!(w.until_is(&id, "ended").await.why, "stopped");
     assert!(!container(&a).exists(), "its container is gone");
-    assert!(state(&a).exists(), "and its folder stays, until it's cleaned");
+    assert!(w.state(&a).exists(), "and its folder stays, until it's cleaned");
     w.app.clean(&id, false).await.unwrap();
     w.until(&id, "cleaned", |a| a.clean == "done").await;
-    assert!(!state(&a).exists());
+    assert!(!w.state(&a).exists());
+}
+
+/// What a runner's chain has from here on
+async fn chain(app: &App) -> tokio::sync::mpsc::Receiver<(TheaterId, ChainEvent)> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.runtime().commands.send(TheaterCommand::GetActors { response_tx: tx }).unwrap();
+    let (id, ..) = rx.await.unwrap().unwrap().into_iter().find(|(_, name, _)| name.contains("agent-runner")).unwrap();
+    let (event_tx, events) = tokio::sync::mpsc::channel(1 << 16);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.runtime().commands.send(TheaterCommand::SubscribeToActor { actor_id: id, event_tx, response_tx: Some(tx) }).unwrap();
+    rx.await.unwrap();
+    events
 }
 
 /// (the tests beside this one wait too, meanwhile)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_agent_waits_to_start_while_there_is_no_room_in_memory() {
+    /// However this ends, the tests beside it go on
+    struct Room;
+    impl Drop for Room {
+        fn drop(&mut self) {
+            agents_use(home(), 1);
+        }
+    }
     let w = World::new().await;
+    let room = Room;
     agents_use(home(), 17);
     let id = w.app.start_agent(&w.agent("later")).await.unwrap();
     let called_off = w.app.start_agent(&w.agent("never")).await.unwrap();
@@ -260,7 +335,7 @@ async fn an_agent_waits_to_start_while_there_is_no_room_in_memory() {
         let o = Command::new("tmux").arg("-S").arg(w.dir.path().join("tmux")).args(["capture-pane", "-p", "-t", &format!("later-{}:", &id[..6])]).output().unwrap();
         String::from_utf8_lossy(&o.stdout).into_owned()
     };
-    for _ in 0..100 {
+    for _ in 0..600 {
         if pane().contains("waiting for memory") {
             break;
         }
@@ -272,7 +347,7 @@ async fn an_agent_waits_to_start_while_there_is_no_room_in_memory() {
     w.until_is(&id, "starting").await;
     w.app.stop(&called_off).await.unwrap();
     assert_eq!(w.until_is(&called_off, "ended").await.why, "stopped before it started");
-    agents_use(home(), 1);
+    drop(room);
     w.until_is(&id, "running").await;
 }
 
@@ -282,7 +357,7 @@ async fn an_agent_waits_to_start_while_there_is_no_room_in_memory() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_agent_in_a_repo_never_opened_before_has_it_trusted() {
     let w = World::new().await;
-    let before = read(home().join(".claude.json"));
+    let before = read(w.dir.path().join(".claude.json"));
     let repo = w.dir.path().canonicalize().unwrap().join("repo");
     for args in [&["init", "-q"][..], &["commit", "-q", "--allow-empty", "-m", "first"]] {
         std::fs::create_dir_all(&repo).unwrap();
@@ -290,7 +365,7 @@ async fn an_agent_in_a_repo_never_opened_before_has_it_trusted() {
         assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
     }
     let trusted = |a: &Agent| -> Vec<String> {
-        let json: serde_json::Value = serde_json::from_str(&read(state(a).join("home/.claude.json"))).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&read(w.state(a).join("home/.claude.json"))).unwrap();
         let mut all: Vec<String> = json["projects"].as_object().unwrap().iter().filter(|(_, p)| p["hasTrustDialogAccepted"] == true).map(|(at, _)| at.clone()).collect();
         all.sort();
         all
@@ -308,7 +383,7 @@ async fn an_agent_in_a_repo_never_opened_before_has_it_trusted() {
     let id = w.app.start_agent(&w.agent("plain")).await.unwrap();
     let b = w.until_is(&id, "running").await;
     assert_eq!(trusted(&b), [w.work().to_string_lossy()]);
-    assert_eq!(read(home().join(".claude.json")), before, "yours is as it was");
+    assert_eq!(read(w.dir.path().join(".claude.json")), before, "yours is as it was");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -316,9 +391,9 @@ async fn a_crashed_agent_is_resumed_once_and_then_waits() {
     let w = World::new().await;
     let id = w.app.start_agent(&w.agent("crasher")).await.unwrap();
     let a = w.until_is(&id, "running").await;
-    let args = state(&a).join("home/claude-args");
+    let args = w.state(&a).join("home/claude-args");
     let uuid = until_says(args.clone(), "hello there").await.lines().nth(1).unwrap().to_string();
-    assert_eq!(read(state(&a).join("home/claude-token")), "none\n", "with no token file there's no token");
+    assert_eq!(read(w.state(&a).join("home/claude-token")), "none\n", "with no token file there's no token");
     assert!(w.app.resume(&id).await.is_err(), "it hasn't crashed");
 
     w.tell("die");
@@ -446,7 +521,7 @@ fn copy(from: &Path, to: &Path) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_kind_says_whether_it_is_in_a_container_unless_its_start_does() {
     let w = World::new().await;
-    let kind = w.dir.path().join("kinds/boxed-kind");
+    let kind = w.dir.path().join(CONFIG).join("kinds/boxed-kind");
     std::fs::create_dir_all(&kind).unwrap();
     let (data, more) = (w.dir.path().join("data"), w.dir.path().join("more"));
     for d in [&data, &more] {
@@ -461,14 +536,14 @@ async fn a_kind_says_whether_it_is_in_a_container_unless_its_start_does() {
     let a = w.until_is(&id, "running").await;
     assert_eq!((a.container, &a.reads, a.model.as_str(), a.kind.as_str(), a.brief.len()), (true, &vec![data.clone()], "opus", "boxed-kind", 64));
     assert!(read(container(&a).with_extension("args")).contains(&format!("-v\n{data}:{data}:ro\n")));
-    let given = until_says(state(&a).join("home/claude-args"), "a ticket").await;
+    let given = until_says(w.state(&a).join("home/claude-args"), "a ticket").await;
     assert!(given.contains("--model\nopus\nYou review.xxx") && given.contains("xxx\n\na ticketyyy"), "{given}");
 
     // it goes on as it was, with its model, and isn't briefed again
     std::fs::write(kind.join("kind.toml"), "model = \"other\"\n").unwrap();
     w.tell("die");
     let a = w.until(&id, "resumed", |a| a.status == "running" && a.crashes == 1).await;
-    let given = until_says(state(&a).join("home/claude-args"), "You were stopped").await;
+    let given = until_says(w.state(&a).join("home/claude-args"), "You were stopped").await;
     assert!(a.container && given.contains("--model\nopus\nYou were stopped") && !given.contains("You review."), "{given}");
     w.app.stop(&id).await.unwrap();
     w.until_is(&id, "ended").await;
@@ -480,4 +555,104 @@ async fn a_kind_says_whether_it_is_in_a_container_unless_its_start_does() {
     let id = w.app.start_agent(&Start { no_container: true, ..of_kind("k-host") }).await.unwrap();
     let a = w.until_is(&id, "running").await;
     assert!(!a.container && a.reads.is_empty() && !container(&a).exists(), "{a:?}");
+}
+
+/// Each waits for the next: an agent can't keep the runner from the others
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agent_that_makes_something_else_of_what_it_says_holds_up_no_one() {
+    let w = World::new().await;
+    let id = w.app.start_agent(&w.agent("odd")).await.unwrap();
+    w.until_is(&id, "running").await;
+    w.tell("idle first");
+    w.until(&id, "idle", |a| a.note == "first").await;
+    std::fs::write(w.work().join("note"), "blocked yours").unwrap();
+    for what in ["pipe", "link"] {
+        w.tell(what);
+        let other = w.app.start_agent(&w.agent(what)).await.unwrap();
+        w.until_is(&other, "running").await;
+        w.app.stop(&other).await.unwrap();
+        w.until_is(&other, "ended").await;
+        assert_eq!(w.until_is(&id, "running").await.note, "first", "{what}");
+    }
+    w.tell("idle again");
+    w.until(&id, "idle again", |a| a.note == "again").await;
+}
+
+/// One that a runner from before this started has in its pane what sets the options on its session: it isn't asked
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agent_from_before_the_runner_made_containers_goes_on_as_it_was() {
+    let w = World::new().await;
+    let id = w.app.start_agent(&w.agent("older")).await.unwrap();
+    let a = w.until_is(&id, "running").await;
+    let tmux = |args: &[&str]| assert!(Command::new("tmux").arg("-S").arg(w.dir.path().join("tmux")).args(args).status().unwrap().success());
+    let pane = format!("={}:", a.session);
+    tmux(&["set-option", "-t", &pane, "-u", "@ntwk-asked"]);
+    tmux(&["set-option", "-t", &pane, "@ntwk-activity", "idle said by its pane "]);
+    w.until(&id, "said by its pane", |a| a.note == "said by its pane").await;
+    tmux(&["set-option", "-t", &pane, "@ntwk-why", "out of memory: it may have 8g "]);
+    w.tell("die");
+    let a = w.until(&id, "resumed", |a| a.status == "running" && a.crashes == 1).await;
+    assert_eq!(a.crash, "out of memory: it may have 8g");
+    w.tell("idle in a new one");
+    w.until(&id, "asked", |a| a.note == "in a new one").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_containers_are_made_with_is_read_each_time_and_says_what_is_wrong() {
+    let w = World::new().await;
+    let toml = w.dir.path().join(CONFIG).join("runner.toml");
+    for (says, why) in [
+        (None, "this runner runs no agents in containers: there's no ~/.config/ntwk-agents/runner.toml"),
+        (Some("programs = []"), "runner.toml: it doesn't say what the agents' image is"),
+        (Some("image = \"/no/such\"\nprograms = []"), "there's no claude in programs"),
+        (Some("image = \"/no/such\"\nprograms = [\"/no/such/claude\"]"), "there's no program /no/such/claude"),
+        (Some("image = \"/i\"\n[limits]\nmemory = \"lots\""), "memory is a size"),
+        (Some("imgae = \"/i\""), "there's no imgae"),
+    ] {
+        match says {
+            Some(s) => std::fs::write(&toml, s).unwrap(),
+            None => std::fs::remove_file(&toml).unwrap(),
+        }
+        let id = w.app.start_agent(&w.agent("wrong")).await.unwrap();
+        let a = w.until_is(&id, "ended").await;
+        assert!(a.why.starts_with("couldn't make its container: ") && a.why.contains(why), "{why}: {}", a.why);
+    }
+    // one outside a container has no need of any of it
+    let id = w.app.start_agent(&Start { container: false, ..w.agent("outside") }).await.unwrap();
+    w.until_is(&id, "running").await;
+    // (the next is in the same folder, and would share what it's told)
+    w.app.stop(&id).await.unwrap();
+    w.until_is(&id, "ended").await;
+
+    set(w.dir.path(), "[limits]\nmemory = \"1g\"\ncpus = 2\n");
+    let id = w.app.start_agent(&w.agent("small")).await.unwrap();
+    let a = w.until_is(&id, "running").await;
+    let args = read(container(&a).with_extension("args"));
+    assert!(args.contains("--memory\n1073741824\n--memory-swap\n3221225472\n--cpus\n2\n"), "{args}");
+
+    // killed when memory had run out; and there's no container to go on in, so it waits
+    std::fs::write(container(&a).with_extension("oom"), "1\n").unwrap();
+    std::fs::remove_file(&toml).unwrap();
+    w.tell("die");
+    let a = w.until(&id, "crashed again", |a| a.crashes == 2).await;
+    assert!(a.crash.starts_with("couldn't make its container: this runner runs no agents"), "{a:?}");
+    set(w.dir.path(), "");
+    w.app.resume(&id).await.unwrap();
+    w.until_is(&id, "running").await;
+}
+
+/// A few containers are asked each tick, in turn, and one is made: all come to it
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn more_agents_than_are_asked_at_once_are_all_heard() {
+    let w = World::new().await;
+    let mut ids = Vec::new();
+    for n in 0..6 {
+        let dir = w.work().join(n.to_string());
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("do"), format!("done number {n}")).unwrap();
+        ids.push(w.app.start_agent(&Start { dir: dir.to_string_lossy().into_owned(), ..w.agent(&format!("many{n}")) }).await.unwrap());
+    }
+    for (n, id) in ids.iter().enumerate() {
+        w.until(id, "heard", |a| a.activity == "done" && a.note == format!("number {n}")).await;
+    }
 }

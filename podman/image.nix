@@ -1,17 +1,22 @@
-# The agents' image, and the program that runs an agent in a container of it (ntwk-agents-podman).
+# The agents' image, for runner.toml's `image` (README.md, Containers): a folder with image.tar.gz, which the
+# runner has podman load when it hasn't got it.
 # The image is links into /nix/store, and no store paths: a container has the host's store mounted,
 # so the image is a few hundred KB and every agent shares one store. What it links to is kept by
-# whatever keeps this package.
+# whatever keeps this package: that's what `env` in it is for.
 { pkgs }:
 let
   inherit (pkgs) lib;
+  # what an agent's command, and the heavy steps of its builds, are started by; it needs nothing but libc
+  room = pkgs.runCommandCC "ntwk-agents-room" { nativeBuildInputs = [ pkgs.rustc ]; } ''
+    mkdir -p $out/bin && rustc --edition 2021 -O -o $out/bin/ntwk-agents-room ${./room.rs}
+  '';
   env = pkgs.buildEnv {
     name = "agent-env";
-    paths = with pkgs; [
+    paths = [ room ] ++ (with pkgs; [
       bashInteractive coreutils findutils gnugrep gnused gawk gnutar gzip xz diffutils patch which file
       procps util-linux less curl cacert jq ripgrep fd openssh git gh tmux nix sccache iproute2
       dockerTools.usrBinEnv dockerTools.binSh
-    ];
+    ]);
     pathsToLink = [ "/bin" "/etc/ssl" "/usr" "/share/terminfo" ];
   };
   config.Env = [
@@ -22,30 +27,29 @@ let
     "NIX_CONFIG=experimental-features = nix-command flakes"
     "TERMINFO_DIRS=/share/terminfo"
     "LANG=C.UTF-8"
+    "SHELL=/bin/bash"
+    "TMPDIR=/tmp"
+    "COLORTERM=truecolor"
+    # cargo runs its compilers and tests through what has them wait for room in memory (room.rs), and that runs sccache
+    "RUSTC_WRAPPER=/bin/ntwk-agents-room"
+    "NTWK_ROOM_THEN=/bin/sccache"
+    "CARGO_TARGET_${lib.toUpper pkgs.stdenv.hostPlatform.parsed.cpu.name}_UNKNOWN_LINUX_GNU_RUNNER=/bin/ntwk-agents-room --"
+    "CARGO_INCREMENTAL=0"
+    "SCCACHE_CACHE_SIZE=20G"
   ];
   # where things are mounted: a container's own root is read-only
   extraCommands = "mkdir -p nix home tmp var/tmp run etc";
-  # by what's in it, so another one is another image
-  tag = lib.substring 0 16 (builtins.hashString "sha256" (builtins.unsafeDiscardStringContext (builtins.toJSON [ "${env}" config extraCommands ])));
-  # links to nothing but libc
-  room = pkgs.runCommandCC "ntwk-agents-room" { nativeBuildInputs = [ pkgs.rustc ]; } ''
-    mkdir -p $out/bin && rustc --edition 2021 -O -o $out/bin/ntwk-agents-room ${./room.rs}
-  '';
-  image = pkgs.dockerTools.streamLayeredImage {
+  image = pkgs.dockerTools.buildLayeredImage {
     name = "localhost/ntwk-agent";
     contents = [ env ];
     includeStorePaths = false;
-    inherit tag config extraCommands;
+    # by what's in it, so another one is another image
+    tag = lib.substring 0 16 (builtins.hashString "sha256" (builtins.unsafeDiscardStringContext (builtins.toJSON [ "${env}" config extraCommands ])));
+    inherit config extraCommands;
   };
 in
-# podman, tmux, git and systemctl are the host's: rootless podman needs what the host has set up
-pkgs.runCommand "ntwk-agents-podman" { nativeBuildInputs = [ pkgs.makeWrapper ]; meta.mainProgram = "ntwk-agents-podman"; } ''
-  install -Dm755 ${./ntwk-agents-podman} $out/bin/ntwk-agents-podman
-  install -m755 ${room}/bin/ntwk-agents-room $out/bin/
-  patchShebangs $out/bin
-  wrapProgram $out/bin/ntwk-agents-podman \
-    --suffix PATH : ${lib.makeBinPath (with pkgs; [ jq util-linux coreutils gnugrep gnused findutils ])} \
-    --set NTWK_AGENT_IMAGE localhost/ntwk-agent:${tag} \
-    --set NTWK_AGENT_LOAD ${image} \
-    --set NTWK_AGENT_ENV ${env}
+pkgs.runCommand "ntwk-agents-image" { } ''
+  mkdir $out
+  ln -s ${image} $out/image.tar.gz
+  ln -s ${env} $out/env
 ''

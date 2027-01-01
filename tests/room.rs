@@ -46,7 +46,7 @@ impl Box_ {
     fn room(&self, args: &[&str]) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_ntwk-agents-room"));
         c.args(args).env("NTWK_ROOM_CGROUP", self.at()).env("NTWK_ROOM_STEPS", self.at().join("steps")).env("NTWK_ROOM_AGENT", (8 * GB).to_string());
-        c.env("NTWK_ROOM_MEMINFO", self.at().join("meminfo")).env("NTWK_ROOM_THEN", "").stdout(Stdio::piped());
+        c.env("NTWK_ROOM_MEMINFO", self.at().join("meminfo")).env("NTWK_ROOM_THEN", "").env("HOME", self.at()).stdout(Stdio::piped());
         c
     }
 
@@ -131,8 +131,8 @@ fn the_rest_of_the_machine_counts_and_swap_only_for_a_new_agent() {
     b.set("memory.swap.max", 8 * GB);
     b.machine(GB / 2, 8 * GB);
     assert!(two.waits(), "what works can't be in swap");
-    let o = b.room(&["--wait", "no", "room"]).output().unwrap();
-    assert!(o.status.success() && o.stdout.is_empty(), "what waits can");
+    let o = b.room(&["--agent", "echo", "begun"]).output().unwrap();
+    assert!(o.status.success() && o.stdout == b"begun\n", "what waits can");
     b.machine(4 * GB, 0);
     assert!(two.begins());
 }
@@ -147,15 +147,16 @@ fn with_no_other_step_running_one_never_waits() {
 #[test]
 fn a_new_agent_waits_and_says_so() {
     let b = Box_::new(17 * GB);
-    let mut wait = b.room(&["--wait", "no", "room"]).spawn().unwrap();
+    let mut wait = b.room(&["--agent", "echo", "begun"]).spawn().unwrap();
     std::thread::sleep(Duration::from_secs(2));
     assert!(wait.try_wait().unwrap().is_none(), "it waits, though no step is running");
     b.used(10 * GB, 0);
     let o = wait.wait_with_output().unwrap();
     assert!(o.status.success());
-    assert_eq!(String::from_utf8_lossy(&o.stdout), "no room\n");
-    let o = b.room(&["--wait", "no", "room"]).output().unwrap();
-    assert!(o.status.success() && o.stdout.is_empty(), "with room it says nothing");
+    let says = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(says.starts_with("waiting for memory: ") && says.ends_with("\nbegun\n"), "{says}");
+    let o = b.room(&["--agent", "echo", "begun"]).output().unwrap();
+    assert!(o.status.success() && o.stdout == b"begun\n", "with room it says nothing");
 }
 
 #[test]
@@ -179,4 +180,31 @@ fn a_command_is_run_as_it_would_be_without_it() {
     let mut blind = b.room(&["--", "sh", "-c", "exit 7"]);
     blind.env("NTWK_ROOM_CGROUP", "/no/such/cgroup");
     assert_eq!(quick(blind).0, Some(7));
+}
+
+/// What the runner is told of an agent, which may have made anything of the file it says it in
+#[test]
+fn what_an_agent_says_is_only_read_from_a_plain_file() {
+    let b = Box_::new(GB);
+    let file = b.at().join(".ntwk-activity");
+    let said = || {
+        let since = Instant::now();
+        let o = b.room(&["--said"]).output().unwrap();
+        assert!(o.status.success() && since.elapsed() < Duration::from_secs(2), "{o:?}");
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    assert_eq!(said(), "\n", "it hasn't begun, and says nothing");
+
+    std::fs::write(&file, "working on it\n").unwrap();
+    std::fs::write(b.at().join("token"), "ghp_test\n").unwrap();
+    let o = b.room(&["--agent", "sh", "-c", "echo $GH_TOKEN; exit 7"]).env("NTWK_AGENT_TOKEN", b.at().join("token")).output().unwrap();
+    assert_eq!((o.status.code(), &o.stdout[..]), (Some(7), &b"ghp_test\n"[..]));
+    assert_eq!(said(), "up\nworking on it\n");
+
+    std::fs::write(&file, "idle ".repeat(1 << 20)).unwrap();
+    assert_eq!(said().len(), 3 + 2000, "the start of it");
+    for make in ["ln -sf token .ntwk-activity", "rm .ntwk-activity; mkfifo .ntwk-activity", "rm .ntwk-activity; mkdir .ntwk-activity"] {
+        assert!(Command::new("sh").args(["-c", make]).current_dir(b.at()).status().unwrap().success());
+        assert_eq!(said(), "up\n", "{make}");
+    }
 }

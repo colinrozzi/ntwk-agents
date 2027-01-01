@@ -13,11 +13,11 @@
 //!   └── agent-controller      controller/manifest.toml (on a controller)
 //! ```
 //!
-//! and nothing in it reaches further than the root's grant below: the files under `home` (on a runner with
-//! kinds, under the folder that has both those and `home` in it, often yours: a grant has one path. The root reads
-//! none, its node gets only its store, the runner only the kinds, to read, and its core is denied any), your
+//! and nothing in it reaches further than the root's grant below: the files under `home` (on a runner,
+//! under the folder that has both that and your home in it, often yours: a grant has one path. The root reads
+//! none, its node gets only its store, the runner what its manifest names, and its core is denied any), your
 //! key `ntwk-me`, its node's own `ntwk-node-*` (and on a runner its key `ntwk-runner`, and running tmux,
-//! test, git and rmdir, and ntwk-agents-podman if it may run agents in containers; on a controller, ntwk-tickets), listening on
+//! test, git, rmdir, podman and systemctl; on a controller, ntwk-tickets), listening on
 //! where it syncs (and connecting anywhere: peers), and spawning children of the packages built in
 //! here, and only those.
 
@@ -58,10 +58,8 @@ const RUNNER_WASM: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/
 const CONTROLLER_WASM: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/controller/target/wasm32-unknown-unknown/release/agent_controller.wasm"));
 
 /// What a runner may run: tmux for its agents' sessions, test to see a directory is there, and
-/// git and rmdir for their workspaces; and what makes containers, if its agents may have them
-fn runner_programs(containers: bool) -> Vec<&'static str> {
-    ["tmux", "test", "git", "rmdir"].into_iter().chain(containers.then_some("ntwk-agents-podman")).collect()
-}
+/// git and rmdir for their workspaces; podman for their containers, and systemctl for the limit on all of those
+const RUNNER_PROGRAMS: [&str; 6] = ["tmux", "test", "git", "rmdir", "podman", "systemctl"];
 
 fn running(programs: &[&str]) -> ProcessHandlerConfig {
     ProcessHandlerConfig { allowed_programs: Some(programs.iter().map(|p| p.to_string()).collect()), inherit_env: true, ..ProcessHandlerConfig::default() }
@@ -84,7 +82,7 @@ pub struct Runtime {
 /// - self, rpc, message-server (`router`), random, lifecycle (watching children)
 /// - filesystem, rooted at `files`, which is `home` or has it in it; keys, from the folder `keys`
 /// - tcp: listening on `listen` only, connecting anywhere
-/// - process: tmux, test, git, rmdir and ntwk-agents-podman only, and for a controller `tickets`
+/// - process: RUNNER_PROGRAMS only, and for a controller `tickets`
 /// - runtime: spawning children, of the built-in packages ntwk-node, agent-core, agent-runner and agent-controller
 pub fn start(home: &Path, files: &Path, keys: &Path, listen: Vec<String>, tickets: Option<&str>, logs: bool) -> Result<Runtime, String> {
     for p in [home.to_path_buf(), home.join("node"), keys.to_path_buf()] {
@@ -101,7 +99,7 @@ pub fn start(home: &Path, files: &Path, keys: &Path, listen: Vec<String>, ticket
     registry.register(FileSystemHandler::new(FileSystemHandlerConfig { path: Some(files.to_path_buf()), new_dir: None, allowed_commands: None }, None));
     registry.register(KeysHandler::new(KeysHandlerConfig { dir: Some(keys.to_path_buf()) }));
     registry.register(TcpHandler::new(TcpHandlerConfig { allowed_listen: Some(listen), allowed_connect: None, ..Default::default() }));
-    registry.register(ProcessHandler::new(running(&[runner_programs(true), tickets.into_iter().collect()].concat())));
+    registry.register(ProcessHandler::new(running(&RUNNER_PROGRAMS.into_iter().chain(tickets).collect::<Vec<_>>())));
     registry.register(
         RuntimeHandler::new(RuntimeHostConfig {}, Some(CHILDREN))
             .with_built_in("ntwk-node", Arc::new(ntwk_host::NODE_WASM.to_vec()))
@@ -133,10 +131,9 @@ struct Tcp {
 
 impl Runtime {
     /// Spawn the root actor with the app's grant: the files in `files`, your key, listening on `listen`,
-    /// and spawning children; and to be a runner, its key and running tmux (and with `containers`,
-    /// what makes those);
+    /// and spawning children; and to be a runner, its key and running RUNNER_PROGRAMS;
     /// or to write as the coordinator, its key; or to be a controller, running `tickets`, which is ntwk-tickets
-    pub async fn spawn_root(&self, files: &Path, listen: Vec<String>, runner: bool, containers: bool, as_coordinator: bool, tickets: Option<&str>) -> Result<ActorHandle, String> {
+    pub async fn spawn_root(&self, files: &Path, listen: Vec<String>, runner: bool, as_coordinator: bool, tickets: Option<&str>) -> Result<ActorHandle, String> {
         // and the key its node makes for itself, which has a name only once it has: ntwk docs/NODE-KEYS.md
         let mut keys = vec!["ntwk-me".to_string(), "ntwk-node-*".to_string()];
         if runner {
@@ -157,7 +154,7 @@ impl Runtime {
             HandlerConfig::new("tcp", Tcp { allowed_listen: listen }),
         ];
         if runner {
-            handlers.push(HandlerConfig::new("process", running(&runner_programs(containers))));
+            handlers.push(HandlerConfig::new("process", running(&RUNNER_PROGRAMS)));
         } else if let Some(t) = tickets {
             handlers.push(HandlerConfig::new("process", running(&[t])));
         }

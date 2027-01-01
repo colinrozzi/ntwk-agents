@@ -13,26 +13,45 @@ default until this is proven.
 
 ## As built
 
-An agent's start asks for it (`--container`: `in container` in the event that starts it). Its tmux pane runs
-`ntwk-agents-podman run ... -- claude ...`, on the host: that makes the container, runs Claude Code in it with
-`podman exec`, and removes it after. So the runner runs one program more, and never podman itself. The program
-says in options of the session when the agent is up, what it's doing (from the file the hooks write), and how it ended.
+An agent's start asks for it (`--container`: `in container` in the event that starts it). The runner makes the container
+itself (`runner/src/container.rs`), with what `~/.config/ntwk-agents/runner.toml` says; its tmux pane runs Claude Code in it with
+`podman exec`; and the runner removes it after. Until 2027-01-01 a program in between, ntwk-agents-podman, did that (ticket
+t-cba1b0ad1f74). Three things aren't the runner's, but are done in the container, by `podman/room.rs`, which is in the image:
+
+- **What's secret.** Theater keeps all that the runner reads, and all that a program it runs is given and says, in the runner's
+  chain. So the GitHub token is mounted, as `/run/ntwk-agents/token`, and put in the agent's environment there; and the
+  agent's own `~/.claude.json` is made from yours in a container that's for that alone (`runner/src/home.sh`).
+- **Waiting for memory**, which its pane shows.
+- **Saying what the agent is doing.** The hooks write a file, which the agent could make a pipe, a link or gigabytes of. The runner
+  asks for it with a `podman exec`, which takes about a tenth of a second and may take three: at most four
+  containers each tick, in turn. So with more agents, news of each comes a tick or two (of two seconds) later. It sets the
+  answer on the agent's tmux session, with whether the agent has begun and how it ended, so a runner started again finds all that there.
+
+One container is made in each tick, as that takes a second or two and a tick has thirty. The image is given to podman
+each time (`podman load`, a tenth of a second, and nothing when it has it), so one that was removed comes back.
 
 Where this differs from the design below:
 
 | the design | as built |
 |---|---|
-| the runner has `podman` and `cat` in its grant | it has `ntwk-agents-podman`, one program that does only this. An actor can't write files or read the environment, and it can |
+| the runner has `podman` and `cat` in its grant | `podman` and `systemctl`, for the slice; and of your files what runner/manifest.toml names |
 | after three crashes in ten minutes, `ended` | resumed by itself once; after that it's `crashed`, and waits for you to `resume` or `stop` it. Each is an event |
 | a crash the runner recovers from publishes an activity | `crashed` and `resumed` are events, so it's on record |
 | all of `~/.local/share/ntwk`, read-only | the peers folder, and only the keys `ntwk-me` and `ntwk-runner` |
 | | a start may name folders to read (`--read`), read-only, on record in its start |
-| | without a token file, no GitHub credentials. With one, the token is in the environment of the agent's command only: not in a file, nor in `podman inspect` |
+| | without a token file, no GitHub credentials. With one, the token is in the environment of the agent's command, and in that file, mounted read-only; not in `podman inspect`, nor in the runner's chain |
+| ntwk's keys and peers | where they are by default: an actor can't read `$NTWK_KEYS` or `$NTWK_PEERS` |
 
 Agents may also use swap, and wait for memory: [below](#when-memory-is-short).
 
 Not built: a check that the disk isn't nearly full, and a limit on the shared cargo and nix caches in
 `~/.cache/ntwk-agents` (sccache's has one: 20 GB). Nix's daemon still needs its own limit, in `/etc/nixos`.
+
+Checked on this box, 2027-01-01, with the runner making them, on real podman 5.8.2 with Claude Code: start to `running` in 5 s, limits
+as set, `gh` with the token, which wasn't in `podman inspect`; container killed, and resumed with its conversation; a runaway
+ended as `out of memory`; the runner killed and started again; `stop` and `clean`, with read-only folders in its home. And
+an agent that the runner before this one started, in a container of ntwk-agents-podman's: the new runner went on with it, heard what it said,
+resumed it in a container of its own after a crash, and cleaned it.
 
 Checked on this box, 2026-12-27, with Claude Code in a container, on a worktree of this repo: the limits (4 CPUs,
 8 GB, 2048), the extra folder readable and not writable, no `~/.ssh` and no GitHub login, `auto` mode, `git ls-remote`,
@@ -101,10 +120,10 @@ store paths, and the container mounts the host's store read-only and its daemon'
   every agent and the host have;
 - basic tools (git, gh, tmux, jq, ripgrep, nix, sccache, ...) are the image's.
 
-**Claude Code is the host's**, found on the runner's PATH at each start. Everything that writes
+**Claude Code is the host's**, where runner.toml says. Everything that writes
 `~/.claude` is then one version. `ntwk-tickets` and `ntwk-agents` are the host's too.
 
-`ntwk-agents-podman` loads the image when podman hasn't got the one it was built with, and removes the ones before it once no
+The runner loads the image when podman hasn't got it, and removes the ones before it once no
 container uses them. The image's paths need a gc root while it's in use, as the image itself only has links.
 
 This needs Linux with nix's daemon. On a Mac, podman runs in a VM with its own store: that runner stays
@@ -159,6 +178,7 @@ building at once, 170 steps):
 | before | 90 | 100 | all 10 | 47 s, with half the work lost |
 | swap only | 27 | 37 | all 10 | 79 s |
 | swap, and waiting | 0 | 0 | 0 | 133 s |
+| the same, the runner making the containers (2027-01-01) | 0 | 0 | 0 | 137 s |
 
 **nix's daemon is outside all this.** A `nix build` in a container runs in `nix-daemon.service`, which on
 this box has no memory limit, 24 jobs at once, every core for each, and has peaked at 15.4 GB. Containers

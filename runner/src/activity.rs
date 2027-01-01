@@ -10,8 +10,10 @@ use alloc::vec::Vec;
 pub const OPTION: &str = "@ntwk-activity";
 /// The option the runner sets on a session it gave hooks, so it can tell they're silent
 pub const HOOKED: &str = "@ntwk-hooked";
-/// What ntwk-agents-podman sets on a session: that its container is made and the agent starting in
-/// it, and why it ended, if the status doesn't say
+/// What the runner sets on the session of an agent in a container, which can't itself: that it's asked there what it
+/// says (one that a runner from before this started isn't: what was in its pane set the next two, and OPTION); that the
+/// agent has begun; and how it ended
+pub const ASKED: &str = "@ntwk-asked";
 pub const UP: &str = "@ntwk-up";
 pub const WHY: &str = "@ntwk-why";
 /// When an agent last wrote anything to its terminal, as tmux has it, in seconds: its heartbeat. Claude
@@ -80,7 +82,7 @@ pub fn unheard(times: &str) -> Option<(String, String)> {
 ///   and of that enough for a note, up to the quote that ends it, unescaped
 /// - the space at the end keeps tmux from reading a last `;` as the end of its command
 /// - it says nothing and never fails: Claude Code would take either as an answer
-/// - in a container it's a file, whole or not there, which ntwk-agents-podman passes on: there's no
+/// - in a container it's a file, whole or not there, which the runner asks the container for (podman/room.rs): there's no
 ///   way from there to the host's tmux
 fn say(is: &str, key: Option<&str>, contained: bool) -> String {
     let words = match key {

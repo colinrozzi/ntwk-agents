@@ -73,10 +73,8 @@ struct State {
     runner_name: String,
     socket: String,
     workspaces: String,
-    /// it may run agents in containers, which get the GitHub token in this file ("": the usual one)
-    containers: Option<String>,
-    /// the folder its kinds are in, a full path: "" for none
-    kinds: String,
+    /// your home, a full path, for its kinds and its agents' containers: "" for neither
+    your_home: String,
     /// its core signs as the coordinator, with a key of its own
     as_coordinator: bool,
     /// it's a controller
@@ -201,18 +199,17 @@ fn start_core() -> Result<String, String> {
 }
 
 fn start_runner() -> Result<(), String> {
-    let (core, name, socket, workspaces, containers) = STATE.with(|st| (st.core.clone(), st.runner_name.clone(), st.socket.clone(), st.workspaces.clone(), st.containers.clone()));
+    let (core, name, socket, workspaces, home) = STATE.with(|st| (st.core.clone(), st.runner_name.clone(), st.socket.clone(), st.workspaces.clone(), st.your_home.clone()));
     if name.is_empty() {
         return Ok(());
     }
-    let kinds = get(|st| st.kinds.clone());
-    if kinds.contains(['"', '\\', '\n']) {
-        return Err(format!("{:?} can't be the folder of kinds", kinds));
+    if home.contains(['"', '\\', '\n']) || !(home.is_empty() || home.starts_with('/')) {
+        return Err(format!("{:?} can't be your home: a full path", home));
     }
-    let at = if kinds.is_empty() { String::new() } else { format!("path = \"{}\"", kinds) };
-    let id = spawn(RUNNER_MANIFEST.replace("{containers}", if containers.is_some() { ", \"ntwk-agents-podman\"" } else { "" }).replace("{kinds}", &at))?;
+    let at = if home.is_empty() { String::new() } else { format!("path = \"{}\"", home) };
+    let id = spawn(RUNNER_MANIFEST.replace("{home}", &at))?;
     STATE.with_mut(|st| st.runner = id.clone());
-    call(&id, "ntwk:agents/runner.setup", vec![s(&core), s(&name), s(&socket), s(&workspaces), Value::Bool(containers.is_some()), s(&containers.unwrap_or_default()), s(&kinds)]).map(|_| ())
+    call(&id, "ntwk:agents/runner.setup", vec![s(&core), s(&name), s(&socket), s(&workspaces), s(&home)]).map(|_| ())
 }
 
 fn start_controller() -> Result<(), String> {
@@ -269,24 +266,9 @@ fn init(_config: Value) -> Value {
     unit(Ok(()))
 }
 
-#[export(name = "ntwk:agents/app.setup")]
-fn setup(home: String, sync: String, runner: String, socket: String, workspaces: String, node_manifest: String) -> Value {
-    set_up(State { runner_name: runner, socket, workspaces, ..fresh(home, sync, node_manifest) })
-}
-
-#[export(name = "ntwk:agents/app.setup-with-containers")]
-fn setup_with_containers(home: String, sync: String, runner: String, socket: String, workspaces: String, github_token: String, node_manifest: String) -> Value {
-    set_up(State { runner_name: runner, socket, workspaces, containers: Some(github_token), ..fresh(home, sync, node_manifest) })
-}
-
 #[export(name = "ntwk:agents/app.setup-runner")]
-fn setup_runner(home: String, sync: String, runner: String, socket: String, workspaces: String, kinds: String, containers: String, github_token: String, node_manifest: String) -> Value {
-    let containers = match containers.as_str() {
-        "yes" => Some(github_token),
-        "no" => None,
-        other => return answer(Err(format!("containers is yes or no, not {:?}", other)), ValueType::String),
-    };
-    set_up(State { runner_name: runner, socket, workspaces, containers, kinds, ..fresh(home, sync, node_manifest) })
+fn setup_runner(home: String, sync: String, runner: String, socket: String, workspaces: String, your_home: String, node_manifest: String) -> Value {
+    set_up(State { runner_name: runner, socket, workspaces, your_home, ..fresh(home, sync, node_manifest) })
 }
 
 #[export(name = "ntwk:agents/app.setup-as-coordinator")]
@@ -300,7 +282,7 @@ fn setup_as_controller(home: String, sync: String, tickets: String, as_coordinat
 }
 
 fn fresh(home: String, sync: String, node_manifest: String) -> State {
-    State { node_manifest, home, sync, runner_name: String::new(), socket: String::new(), workspaces: String::new(), containers: None, kinds: String::new(), as_coordinator: false, controls: None, node: String::new(), core: String::new(), runner: String::new(), controller: String::new(), stopping: Vec::new(), restarts: 0 }
+    State { node_manifest, home, sync, runner_name: String::new(), socket: String::new(), workspaces: String::new(), your_home: String::new(), as_coordinator: false, controls: None, node: String::new(), core: String::new(), runner: String::new(), controller: String::new(), stopping: Vec::new(), restarts: 0 }
 }
 
 fn set_up(state: State) -> Value {

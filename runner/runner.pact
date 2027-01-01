@@ -1,15 +1,17 @@
 // The runner: runs the agents that name it, each in a tmux session, and says what became of
 // them. An actor beside its app's agent core (which it calls, and which writes for it with the
 // key ntwk-runner); its grant is tmux, test (to see that a directory is there), git (for
-// workspaces: a worktree of each of an agent's repos) and rmdir; and, if it's to run agents in
-// containers, ntwk-agents-podman (podman/), which makes and removes them. It may read the folder its kinds are in, and no other file. Nothing else.
+// workspaces: a worktree of each of an agent's repos) and rmdir; podman, for agents in containers, and systemctl, for
+// the limit on all of those together; and of your files, to read its kinds, what containers are made with and where
+// ntwk's nodes are, and to write the folders and caches of agents in containers (manifest.toml has each). Nothing else.
 //
 // Each tick it reconciles the agents that name it with its tmux sessions:
 //   starting  → if it has a kind, read that (src/kind.rs) and say what
 //               the agent got of it: `briefed`. Once the core shows that,
 //               make its workspace (if it has repos), check its directory, start it
-//               (remain-on-exit on, so its end is kept), `running`. One in a container waits in its
-//               session, still starting, while there's no memory for it
+//               (remain-on-exit on, so its end is kept), `running`. One in a container has that made first
+//               (src/container.rs; one in each tick, as it may take seconds), and waits in there, still
+//               starting, while there's no memory for it
 //   running   → its pane exited: `ended` with the status, and the session closed; gone: `ended`;
 //               first, its workspace's build output is removed (what git ignores in `target`)
 //               else, what it's doing, when that changes: `activity`
@@ -37,6 +39,9 @@
 // Any program may. Claude Code does with hooks the runner starts it with (activity.rs). One that said
 // it's working and then writes nothing to its terminal for ten minutes is `silent`, since then: the runner
 // says that, as no one else sees it.
+//
+// One in a container has no way to tmux, so it says it in a file, and the runner asks for that in there, a few containers
+// each tick. It sets what it's told on the session, and also whether the agent has begun, and how it ended.
 //
 // An agent that was moved here from the format before this keeps its session, workspace and conversation,
 // which are named by the id it had then.
@@ -66,6 +71,11 @@ record run-output {
     truncated: bool,
 }
 
+record dir-entry {
+    name: string,
+    is-dir: bool,
+}
+
 variant filesystem-error {
     not-found(string),
     permission-denied(string),
@@ -80,6 +90,9 @@ imports {
     theater:simple/filesystem {
         read-file: func(path: string) -> result<list<u8>, filesystem-error>,
         exists: func(path: string) -> result<bool, filesystem-error>,
+        list-dir: func(path: string) -> result<list<dir-entry>, filesystem-error>,
+        create-dir: func(path: string) -> result<_, filesystem-error>,
+        write-file: func(path: string, content: list<u8>) -> result<_, filesystem-error>,
     }
     theater:simple/self {
         log: func(msg: string),
@@ -96,10 +109,9 @@ exports {
     theater:simple/actor.init: func(config: value) -> result<_, string>,
     // once: the core; what this runner is called; the tmux socket (a full path, a name for tmux's
     // -L, or "" for $XDG_RUNTIME_DIR/tmux-<uid>/default); where workspaces go ("" for beside an
-    // agent's first repo, in .agents); whether it may run agents in containers, and the file with
-    // the GitHub token those get ("" for ~/.config/ntwk-agents/github-token); and the folder its kinds are in, which is
-    // what its filesystem handler reads ("" for none). Answers its key
-    ntwk:agents/runner.setup: func(core: string, name: string, socket: string, workspaces: string, containers: bool, github-token: string, kinds: string) -> result<string, string>,
+    // agent's first repo, in .agents); and your home, a full path, which its filesystem handler has: its kinds and
+    // runner.toml are in .config/ntwk-agents there ("": it has neither, so no agents in containers). Answers its key
+    ntwk:agents/runner.setup: func(core: string, name: string, socket: string, workspaces: string, your-home: string) -> result<string, string>,
     ntwk:agents/runner.tick: func() -> result<_, string>,
 
     theater:simple/process-client.on-output: func(process-id: string, stream: string, data: list<u8>) -> result<_, string>,
