@@ -85,7 +85,7 @@ impl World {
             home: self.at(&format!("runner-{name}")),
             keys: self.at(keys),
             sync: ntwk_syncer::free_address().unwrap(),
-            runner: Some(RunnerOptions { name: name.into(), socket: Some(self.socket.clone()), ..RunnerOptions::default() }),
+            runner: Some(RunnerOptions { name: name.into(), socket: Some(self.socket.clone()), kinds: Some(self.at("kinds")), ..RunnerOptions::default() }),
             peers_dir: Some(self.at("peers/agents")),
             as_coordinator: false,
             controller: None,
@@ -471,6 +471,100 @@ async fn a_ticket_that_cannot_be_handed_over_starts_no_agent() {
     assert_eq!(o.status.code(), Some(1));
     assert!(err(&o).contains("couldn't make its workspace"), "{o:?}");
     assert!(w.asked().iter().all(|a| !a.starts_with("link") && !a.starts_with("status") && !a.starts_with("assign")));
+}
+
+// ── kinds ───────────────────────────────────────────────────────────────────
+
+/// Make a kind on the runner
+fn kind(w: &World, name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let dir = w.at("kinds").join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (file, text) in files {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+    dir
+}
+
+/// What the stand-in claude was given, once it's all there
+async fn given(w: &World, line: &str) -> String {
+    let args = w.at("src/.agents").join(session(line)).join("one/claude-args");
+    for _ in 0..200 {
+        if let Some(a) = std::fs::read_to_string(&args).ok().filter(|a| a.ends_with('\n')) {
+            return a;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("no {}", args.display());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agent_of_a_kind_has_its_brief_first_and_its_defaults() {
+    let w = World::new("kind");
+    let r = w.runner().await;
+    let one = repo(&w.at("src/one"));
+    let dir = kind(&w, "builder", &[("kind.toml", "# what it runs as\nmodel = \"opus\"\ncontainer = false\nreads = [\"~/notes\"]\n"), ("brief.md", "You build: \"it\" all;\n\nin $HOME.\n")]);
+
+    // from a folder with another home: the kind is the runner's
+    let o = finish(w.command(&["work", "--timeout", "300", "--kind", "builder", "maker", &one, "fix", "it"]).env("HOME", "/Users/me").spawn().unwrap()).await;
+    assert!(o.status.success(), "{o:?}");
+    let args = given(&w, &out(&o)).await;
+    assert!(args.contains("\n--model\nopus\nYou build: \"it\" all;\n\nin $HOME.\n\nfix it\n"), "{args}");
+
+    let sum = out(&Command::new("sha256sum").arg(dir.join("brief.md")).output().unwrap())[..64].to_string();
+    let a = w.json("ls").await.remove(0);
+    assert_eq!((&a["kind"], &a["brief"], &a["model"], &a["prompt"], &a["container"]), (&"builder".into(), &sum.as_str().into(), &"opus".into(), &"fix it".into(), &false.into()));
+    assert!(w.ok(&["ls"]).await.contains(&format!(" as builder (brief {})", &sum[..12])));
+
+    // what the command says goes before that, and what an agent got stays, whatever the kind is by then
+    std::fs::write(dir.join("brief.md"), "Build less.").unwrap();
+    let line = w.ok(&["work", "--kind", "builder", "--model", "haiku", "second", &one]).await;
+    assert!(given(&w, &line).await.contains("\n--model\nhaiku\nBuild less."));
+    let agents = w.json("ls").await;
+    let brief = |name: &str| agents.iter().find(|a| a["name"] == name).unwrap()["brief"].clone();
+    assert_eq!(brief("maker"), sum.as_str());
+    assert_ne!(brief("second"), sum.as_str());
+
+    // a ticket is between the brief and the prompt
+    let tickets = stand_in_tickets(&w, r.key());
+    let o = w.with_tickets(&tickets, &["work", "--kind", "builder", "--ticket", "t-3f9a2c", "fixer", &one, "mind the tests"]).await;
+    assert!(o.status.success(), "{o:?}");
+    let args = given(&w, &out(&o)).await;
+    let at = |x: &str| args.find(x).unwrap_or_else(|| panic!("no {x:?} in {args}"));
+    assert!([at("Build less."), at("# Fix the timer"), at("mind the tests")].is_sorted(), "{args}");
+
+    // with no kind, a model still goes to claude
+    let line = w.ok(&["work", "--model", "sonnet", "plain", &one, "hi"]).await;
+    assert!(given(&w, &line).await.contains("\n--model\nsonnet\nhi\n"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_kind_that_is_not_there_or_says_something_wrong_is_an_error() {
+    let w = World::new("nokind");
+    let _r = w.runner().await;
+    let one = repo(&w.at("src/one"));
+    kind(&w, "briefless", &[("kind.toml", "")]);
+    kind(&w, "misspelled", &[("kind.toml", "contianer = true\n"), ("brief.md", "x")]);
+    kind(&w, "mistyped", &[("kind.toml", "container = \"yes\"\n"), ("brief.md", "x")]);
+    kind(&w, "broken", &[("kind.toml", "container = \n"), ("brief.md", "x")]);
+    kind(&w, "astray", &[("kind.toml", "container = true\nreads = [\"notes\"]\n"), ("brief.md", "x")]);
+    std::fs::write(w.at("secret"), "x").unwrap();
+    std::os::unix::fs::symlink(w.at("secret"), kind(&w, "linked", &[]).join("brief.md")).unwrap();
+    for (kind, says) in [
+        ("nosuch", "ended: no kind nosuch: there's no "),
+        ("briefless", "briefless/brief.md: "),
+        ("misspelled", "misspelled/kind.toml: there's no contianer"),
+        ("mistyped", "mistyped/kind.toml: container is true or false"),
+        ("broken", "broken/kind.toml: TOML parse error"),
+        // a grant on the folder of kinds isn't one on what a link there leads to
+        ("linked", "brief.md' escapes the sandbox root via a symlink"),
+        ("astray", "a folder to read is a full path"),
+        ("../kinds/broken", "a kind is a folder's name"),
+    ] {
+        let o = w.cmd(&["work", "--kind", kind, "x", &one]).await;
+        assert_eq!(o.status.code(), Some(1), "{kind}: {o:?}");
+        assert!(err(&o).contains(says), "{kind}: {o:?}");
+    }
+    assert!(!w.at("src/.agents").exists(), "nothing was made for them");
 }
 
 // ── paths ───────────────────────────────────────────────────────────────────

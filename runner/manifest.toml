@@ -1,7 +1,7 @@
 # What the runner runs with (built into the runtime as `agent-runner`): tmux, for its agents'
 # sessions; test, to see that a directory is there; git and rmdir, for workspaces. Nothing else:
 # an agent runs inside tmux. Fill in {containers}: nothing, or `, "ntwk-agents-podman"` for a runner
-# that may run agents in containers.
+# that may run agents in containers; and {kinds}: nothing, or `path = "<folder>"`, where its kinds are.
 name = "agent-runner"
 version = "0.1.0"
 package = "agent-runner"
@@ -17,3 +17,12 @@ type = "rpc"
 type = "process"
 allowed_programs = ["tmux", "test", "git", "rmdir"{containers}]
 inherit_env = true
+
+# its kinds (src/kind.rs), to read and not to write. With no folder of them, an empty one of its own
+[[handler]]
+type = "filesystem"
+{kinds}
+
+[permission_policy.file_system]
+type = "restrict"
+config = { read = true, write = false, execute = false }

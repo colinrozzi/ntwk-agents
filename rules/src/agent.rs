@@ -5,6 +5,8 @@ use alloc::string::{String, ToString};
 
 /// Where an agent may run, but for its runner's own way
 pub const CONTAINER: &str = "container";
+/// Its runner's own way, said of one whose kind may have it in a container
+pub const HOST: &str = "host";
 
 #[derive(Clone, Default, PartialEq)]
 pub struct Agent {
@@ -20,9 +22,16 @@ pub struct Agent {
     pub what_for: String,
     /// the id it had before it was moved to this format
     pub was: String,
-    /// container, or "" for its runner's own way
+    /// container, or "" for its runner's own way; of one with a kind, until it's briefed, what its start
+    /// says over that: container, host, or "" for nothing. So with reads and model
     pub within: String,
     pub reads: String,
+    pub model: String,
+    /// the folder on its runner its defaults and its brief are from
+    pub of_kind: String,
+    /// the brief it got from that, and its sha256
+    pub brief: String,
+    pub brief_id: String,
 
     pub session: String,
     pub socket: String,
@@ -50,6 +59,11 @@ pub fn is_hex(x: &str) -> bool {
     x.len() == 64 && x.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// Whether this can be a kind's name: a folder's, and nothing that leads elsewhere
+pub fn is_kind(x: &str) -> bool {
+    !x.is_empty() && x.len() <= 64 && x.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 /// An id or a key without its algorithm's name, or "" if it isn't one
 pub fn bare(x: &str) -> &str {
     let hex = x.strip_prefix("sha256:").or(x.strip_prefix("ed25519:")).unwrap_or(x);
@@ -75,17 +89,27 @@ impl Agent {
             base: own("base"),
             what_for: bare(f("for")).to_string(),
             was: bare(f("was")).to_string(),
-            within: if f("in") == CONTAINER { own("in") } else { String::new() },
+            within: if f("in") == CONTAINER || (f("in") == HOST && !f("of-kind").is_empty()) { own("in") } else { String::new() },
             reads: own("reads"),
+            model: own("model"),
+            of_kind: own("of-kind"),
             ..Agent::default()
         }
     }
 
     /// The next event about it that counts, in order. One that comes to nothing by then (it had ended,
-    /// say) changes nothing
-    pub fn apply<'a>(&mut self, kind: &str, f: impl Fn(&str) -> &'a str) {
+    /// say) changes nothing. `rest` is what follows its lines
+    pub fn apply<'a>(&mut self, kind: &str, f: impl Fn(&str) -> &'a str, rest: &str) {
         let own = |line: &str| f(line).to_string();
         match kind {
+            // once, and before it runs
+            "briefed" if !self.of_kind.is_empty() && self.brief_id.is_empty() && self.session.is_empty() && self.why.is_none() => {
+                self.brief_id = bare(f("brief")).to_string();
+                self.brief = rest.to_string();
+                self.within = if f("in") == CONTAINER { own("in") } else { String::new() };
+                self.reads = own("reads");
+                self.model = own("model");
+            }
             "running" if self.why.is_none() => {
                 self.session = own("session");
                 self.workspace = own("workspace");

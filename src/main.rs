@@ -51,12 +51,16 @@ const USAGE: &str = "usage: ntwk-agents runner [--name <name>] [--workspaces <di
          ls [--json]
          start [--runner <runner>] <name> <dir> [prompt...]
          run [--runner <runner>] <name> <dir> <command...>
-         work [--runner <runner>] <name> <repo>[,<repo>...][@<base>] [prompt...]
-         work --ticket <ticket> [--runner <runner>] <name> <repo>[,<repo>...][@<base>] [prompt...]
+         work [--runner <runner>] [--kind <kind>] <name> <repo>[,<repo>...][@<base>] [prompt...]
+         work --ticket <ticket> [--runner <runner>] [--kind <kind>] <name> <repo>[,<repo>...][@<base>] [prompt...]
                                              a ticket of ntwk-tickets as its brief, with the prompt
          resume <name>                       one that crashed: the first time its runner does it
          stop <name>
          clean <name> [force]
+       with [--kind <kind>], work goes by ~/.config/ntwk-agents/kinds/<kind>/ on the runner's machine: its
+       brief.md comes before the ticket and the prompt, and its kind.toml has defaults for --container
+       (or [--no-container]), --read and --model
+       with [--model <model>], start and work have Claude Code use that, as its own --model does
        start, run and work with [--container] run it in a container of its own, with limits, and there
        with [--read <dir>], any number of times, it may read that folder too
        each with [--as coordinator]: signed by the agent that coordinates the others for you, with
@@ -339,11 +343,16 @@ fn where_(a: &Agent) -> String {
         let names: Vec<&str> = a.repos.iter().map(|r| r.rsplit('/').next().unwrap_or(r)).collect();
         format!("{}@{}", names.join(","), if a.base.is_empty() { "HEAD" } else { &a.base })
     };
-    place + if a.container { " in a container" } else { "" } + &what_for
+    let kind = match (a.kind.as_str(), a.brief.get(..12)) {
+        ("", _) => String::new(),
+        (kind, None) => format!(" as {kind}"),
+        (kind, Some(brief)) => format!(" as {kind} (brief {brief})"),
+    };
+    place + if a.container { " in a container" } else { "" } + &kind + &what_for
 }
 
 fn runner_args(args: &[&str]) -> Result<RunnerOptions, String> {
-    let mut o = RunnerOptions { name: hostname(), containers: true, ..RunnerOptions::default() };
+    let mut o = RunnerOptions { name: hostname(), containers: true, kinds: ntwk_agents::default_kinds(), ..RunnerOptions::default() };
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match (*a, it.next()) {

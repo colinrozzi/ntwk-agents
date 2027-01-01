@@ -13,7 +13,7 @@
 //   kind add\nrunner <key>\nname <name>\n       by the owner: a runner, and what it's called
 //   kind add\ncoordinator <key>\n               by the owner: the agent that coordinates the others
 //
-//   kind agent\nname <name>\nrunner <key>\nrun <kind>\ndir <dir>\n[repos <repo> ...\nbase <ref>\n][for <id>\n][in container\n][reads <dir> ...\n]nonce <n>\n[was <id>\n]\n<prompt>
+//   kind agent\nname <name>\nrunner <key>\nrun <kind>\ndir <dir>\n[repos <repo> ...\nbase <ref>\n][for <id>\n][in <container|host>\n][reads <dir> ...\n][model <model>\n][of-kind <name>\n]nonce <n>\n[was <id>\n]\n<prompt>
 //                                               by the owner or the coordinator: start an agent, on a
 //                                               runner of the fleet. Its id is this event's. <kind> is
 //                                               claude-code (the prompt is its first message)
@@ -26,11 +26,22 @@
 //                                               in container: in one of its own, with limits (else
 //                                               in its runner's own way: tmux), where it may read
 //                                               <dir> ... too, and nothing else of yours.
+//                                               model: what Claude Code is to use.
+//                                               of-kind: its defaults and the first of its brief are
+//                                               in a folder of this name on its runner. What the start
+//                                               says itself goes before those: also in host, not in a
+//                                               container
 //                                               was: the id it had before it was moved here from the
 //                                               format before this one (src/migrate.rs)
 //
 // and the ones about an agent, each with a line `agent <id>` after its kind:
 //
+//   kind briefed\nbrief <id>\n[in container\n][reads <dir> ...\n][model <model>\n]\n<brief>
+//                                               by its runner, before it runs one with a kind: what it
+//                                               got of that, which doesn't change after. <id> is the
+//                                               brief's sha256; its first message is <brief>, then its
+//                                               prompt. The others are what holds for it, the start's
+//                                               own or else the kind's
 //   kind running\nsession <session>\n[workspace <dir>\nbranch <branch>\n][socket <path>\n]
 //                                               by its runner: it's running; attach to <session>,
 //                                               on tmux's socket <path>
@@ -124,6 +135,14 @@ record agent {
     within: string,
     // in a container: folders it may read besides its own (space between)
     reads: string,
+    // the model Claude Code is to use, or "" (its own default)
+    model: string,
+    // the kind it was started as, or "". Until its runner has read that (briefed), within (then host too: not
+    // in a container), reads and model are what its start says over it; then what it got
+    kind: string,
+    // the brief it got from its kind, which comes before its prompt, and its sha256
+    brief: string,
+    brief-id: string,
     // the tmux socket its session is on, a full path; "" for tmux's own, or the runner didn't say
     socket: string,
     // how many times it has crashed, and why the last time
@@ -279,7 +298,7 @@ exports {
     ntwk:agents/rules.agents: func() -> list<agent>,
     ntwk:agents/rules.runners: func() -> list<runner>,
     // start an agent, for a ticket (its id) or "": answers its id
-    ntwk:agents/rules.start: func(name: string, runner: string, run: string, dir: string, prompt: string, repos: list<string>, base: string, for: string, within: string, reads: list<string>) -> result<string, string>,
+    ntwk:agents/rules.start: func(name: string, runner: string, run: string, dir: string, prompt: string, repos: list<string>, base: string, for: string, within: string, reads: list<string>, kind: string, model: string) -> result<string, string>,
     ntwk:agents/rules.stop: func(agent: string) -> result<string, string>,
     ntwk:agents/rules.resume: func(agent: string) -> result<string, string>,
     // remove an ended agent's workspace, and what else its runner keeps for it
@@ -287,6 +306,7 @@ exports {
     // as a runner (with the key ntwk-runner): join the fleet (answers my runner key), and say what
     // became of an agent
     ntwk:agents/rules.announce: func(name: string) -> result<string, string>,
+    ntwk:agents/rules.briefed: func(agent: string, brief-id: string, brief: string, within: string, reads: list<string>, model: string) -> result<string, string>,
     ntwk:agents/rules.running: func(agent: string, session: string, workspace: string, branch: string, socket: string) -> result<string, string>,
     ntwk:agents/rules.activity: func(agent: string, activity: string, note: string, since: string) -> result<string, string>,
     ntwk:agents/rules.ended: func(agent: string, why: string) -> result<string, string>,

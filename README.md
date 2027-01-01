@@ -46,6 +46,7 @@ ntwk-agents start fixer ~/work/thing fix the failing test
 ntwk-agents run --runner mini tests ~/work/thing cargo test
 ntwk-agents work flake ~/work/theater@main fix the flake
 ntwk-agents work --ticket t-3f9a2c timer ~/work/ntwk@main      # see From a ticket
+ntwk-agents work --kind builder menu ~/work/ntwk-chat fix it   # see Kinds
 ntwk-agents stop fixer
 ntwk-agents clean flake [force]
 ```
@@ -179,6 +180,39 @@ Restart=on-failure
 WantedBy=default.target
 ```
 
+### Kinds
+
+A kind of agent is a folder on the runner's machine, `~/.config/ntwk-agents/kinds/<name>/`:
+
+```toml
+# kind.toml: defaults, each of which may be left out (and so may the file)
+container = true
+model = "opus"                  # as `claude --model` takes it
+reads = ["~/work/theater"]      # in a container: folders it may read
+```
+
+and `brief.md`, what every agent of that kind is told first. So an agent that wants its work reviewed asks for that:
+
+```sh
+ntwk-agents work --kind reviewer menu-review ~/work/ntwk-chat "review https://github.com/..."
+```
+
+- **Its first message** is the kind's brief, then its ticket (with `--ticket`), then the prompt. tmux takes 16K of
+  command, so with a kind a ticket is cut to fit 6K, not 12K: that leaves 6K for the brief, and more if the
+  rest is short. An agent whose message is too long ends, and says so.
+- **The command's options go before the kind's defaults:** `--container` or `--no-container`, `--model` (which `start` and
+  `work` also take without a kind), and `--read`, which replaces the kind's `reads`, all of them.
+- **The runner reads the folder** when it starts the agent, so the kind is the one on its machine, wherever you ask. It
+  says what the agent got before running it (`briefed`): the brief, its sha256, and what holds for it. A change to the
+  folder is for agents started after it; one that goes on after a crash is as it was.
+- `ls` shows `as builder (brief 1a2b3c4d5e6f)`, the start of that sha256 (`sha256sum brief.md`); in `--json`
+  they're `kind` and `brief`, whole.
+- A kind that isn't there, has no `brief.md`, or has something in its `kind.toml` that isn't one of these is an error:
+  the agent ends, saying which, and the command exits 1.
+- The runner may read that folder, and nothing else of yours, and not write it. So a file there that's a link to
+  somewhere outside it is refused.
+- A runner from before kinds starts the agent without its kind. The command then says so, and exits 1.
+
 ### Attaching
 
 An agent's session is on a tmux socket its runner names itself: `--socket <path>`, or
@@ -208,7 +242,8 @@ with the folders it may read. You attach to it, and it says what it's doing, as 
   room for it: until then it's `starting`, and its session says why (`stop` calls it off). In agents' builds, cargo's compilers,
   linkers and tests wait for room too, across containers. There's no limit on how many agents or builds there are.
 - **It has** its workspace, its repos' `.git`, `~/.claude` (so your settings, `auto` mode too, memories and
-  login), nix, the internet, and this machine's ntwk apps. **It hasn't** the rest of your home:
+  login), nix, the internet, and this machine's ntwk apps, with `ntwk-tickets` and `ntwk-agents` if they're on the
+  runner's PATH: so it can ask for another agent, which is then started by you, as it has your key. **It hasn't** the rest of your home:
   `--read <dir>` gives it a folder more, read-only.
 - **If it's killed** (or its container is, or the machine restarts) it's `crashed`, and the first time its runner
   resumes it by itself: a new container, the same conversation, and a message saying what happened. A second
@@ -348,7 +383,10 @@ It's a folder with the root, `agents-app.wasm`; the packages that spawns by name
 `agent-core`, `agent-runner` and `agent-controller` (each a `.wasm`); and `ntwk-node.toml`, which its setup takes last
 (app/app.pact). `src/runtime.rs` is the grant it needs. A runner whose agents may have containers is set up with
 `ntwk:agents/app.setup-with-containers`, granted running `ntwk-agents-podman` too; one set up with
-`ntwk:agents/app.setup`, as before, refuses them. A controller is set up with `ntwk:agents/app.setup-as-controller`, in a home
+`ntwk:agents/app.setup`, as before, refuses them. Neither has [kinds](#kinds): that takes `ntwk:agents/app.setup-runner`,
+which is told the folder they're in, and `filesystem` granted on a folder that has both that and the app's home in it (your
+home, as a rule), since a handler has one path. The app hands on less: to its node its store, to the runner the kinds, to read
+only, and to its core none. A controller is set up with `ntwk:agents/app.setup-as-controller`, in a home
 of its own, granted running ntwk-tickets, and no runner's programs; its host is to ask `ntwk:agents/app.controller-standing`, and
 tell someone when it's failing, as this binary does (src/main.rs), for the app itself only logs it. Each has to be granted the keys `ntwk-node-*` beside yours and the runner's: its node makes one
 for itself (ntwk's docs/NODE-KEYS.md), and doesn't start without that. A host locks the app's home (`<home>/lock`),
@@ -396,7 +434,7 @@ agents-app                 app/             granted in src/runtime.rs
 rules/   agent-rules, a package: the events, which count, what an agent is by them (src/agent.rs), the
          sync policy
 core/    the agent core's entry: composed with agent-rules, ntwk-sync, ntwk-peers, ntwk-causal, ntwk-client and ntwk-accepting
-runner/  the runner: reconciles the agents that name it with its tmux sessions, each tick
+runner/  the runner: reconciles the agents that name it with its tmux sessions, each tick; src/kind.rs reads kinds
 controller/  the controller: what follows from an event, by rules
 app/     the root actor: the tree above, and restarts; it dies if it gives up on a child
 src/     the host: runtime.rs (the runtime and the root), lib.rs (App), main.rs (runner, terminal),
@@ -427,12 +465,13 @@ UI in a tmux session).
 |---|---|---|
 | `fleet` (the genesis) | you: it makes you the owner | nothing else: every node of yours makes the same one |
 | `add` | the owner | a runner's key and name, or the coordinator's key |
-| `agent` | the owner, or a coordinator that was added | start one; its id is this event's: name, runner (a key that was added), what it runs (`claude-code` or `command`), directory or repos and base, prompt; what it's `for`, if anything (a ticket's id); if it's `in container`, and what it `reads` there |
+| `agent` | the owner, or a coordinator that was added | start one; its id is this event's: name, runner (a key that was added), what it runs (`claude-code` or `command`), directory or repos and base, prompt; what it's `for`, if anything (a ticket's id); if it's `in container`, and what it `reads` there; its `model`; the kind it's `of-kind` |
 
 And these about an agent, each naming it (`agent <id>`):
 
 | event | counts if written by | says |
 |---|---|---|
+| `briefed` | its runner, once, before it runs one with a kind | the brief it got and its sha256, and what holds for it: `in container`, `reads`, `model` |
 | `running` | its runner | its tmux session: how to attach; with repos, its workspace and branch; the tmux socket |
 | `activity` | its runner, when it changes | what it's doing: `working`, `idle`, `waiting`, `done`, `blocked` or `silent`, and a short note, or since when |
 | `stop` | whoever started it | stop it |
@@ -451,7 +490,7 @@ And these about an agent, each naming it (`agent <id>`):
   it holds. Adding again is the same event.
 - For now, one person: the fleet syncs only with nodes holding my key (`ntwk-me`), and nothing else does.
 - What counts is written too, for whoever would read it without these rules: each node has an accepting ntwk
-  of its own in its store, beside the fleet. Its genesis names the fleet and the rules (`agents 1`), and each other
+  of its own in its store, beside the fleet. Its genesis names the fleet and the rules (`agents 2`), and each other
   event names one that counts and follows the accepts of what that follows. It's signed with the node's key,
   for which you vouch, and isn't synced: every node writes the same, but for its key. Each start writes what's
   missing, so a store from before this gets it by itself. A node whose key isn't there works as ever, and writes

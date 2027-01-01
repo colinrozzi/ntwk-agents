@@ -76,6 +76,11 @@ exports {
     // running ntwk-agents-podman too: github-token is the file with the token its containers get
     // ("" for ~/.config/ntwk-agents/github-token; with no such file they get none)
     ntwk:agents/app.setup-with-containers: func(home: string, sync: string, runner: string, socket: string, workspaces: string, github-token: string, node-manifest: string) -> result<string, string>,
+    // for a runner with all of that, and kinds: the folder they're in, a full path ("" for none; then it's as with
+    // those above). Its host has to have granted `filesystem` on a folder with both that and the home in it, as a
+    // handler has one path: the node then gets only its store, the runner only kinds, to read, and the core none.
+    // containers: yes or no
+    ntwk:agents/app.setup-runner: func(home: string, sync: string, runner: string, socket: string, workspaces: string, kinds: string, containers: string, github-token: string, node-manifest: string) -> result<string, string>,
     // for an app that writes as the coordinator, and is no runner: its core signs what you'd write with
     // the key ntwk-coordinator, which its host has to have granted
     ntwk:agents/app.setup-as-coordinator: func(home: string, sync: string, node-manifest: string) -> result<string, string>,

@@ -5,6 +5,7 @@
 extern crate alloc;
 
 mod activity;
+mod kind;
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -23,6 +24,11 @@ pack_types!(file = "runner.pact");
 fn log(msg: String);
 #[import(module = "theater:simple/rpc", name = "call")]
 fn rpc_call(actor_id: String, function: String, params: Value, options: Value) -> Value;
+/// Its files are its kinds: a path is from their folder
+#[import(module = "theater:simple/filesystem", name = "read-file")]
+fn fs_read(path: String) -> Value;
+#[import(module = "theater:simple/filesystem", name = "exists")]
+fn fs_exists(path: String) -> Value;
 #[import(module = "theater:simple/process", name = "run")]
 fn p_run(spec: Value, input: Vec<u8>, timeout_ms: Value) -> Value;
 
@@ -39,6 +45,8 @@ struct State {
     containers: bool,
     /// the file with their GitHub token
     github_token: String,
+    /// the folder its kinds are in, for what's said of them: what it may read is that. "" for none
+    kinds: String,
     /// the sessions whose containers were kept, the last time the others were removed
     kept: Option<BTreeSet<String>>,
     /// where workspaces go: "" for beside an agent's first repo, in `.agents`
@@ -375,12 +383,20 @@ fn command(a: &Value, again: bool) -> Vec<String> {
     let prompt = if again {
         format!("You were stopped: {}. This is a new container, with your conversation, your workspace and your home as they were. What you had running is gone. See where you were, and go on; if it was memory, use less at a time.", text(field(a, "crash")))
     } else {
-        text(field(a, "prompt"))
+        // its kind's brief first
+        match (text(field(a, "brief")).trim(), text(field(a, "prompt"))) {
+            ("", prompt) => prompt,
+            (brief, prompt) => format!("{}\n\n{}", brief, prompt),
+        }
     };
     match text(field(a, "run")).as_str() {
         "claude-code" => {
             // named as the agent, so other sessions can message it by that name
             let mut c = vec!["claude".to_string(), if again { "--resume" } else { "--session-id" }.to_string(), uuid(&first_id(a)), "--name".to_string(), text(field(a, "name")), "--settings".to_string(), activity::claude_settings(contained(a))];
+            let model = text(field(a, "model"));
+            if !model.is_empty() {
+                c.extend(["--model".to_string(), model]);
+            }
             if !prompt.trim().is_empty() {
                 c.push(prompt);
             }
@@ -672,6 +688,25 @@ fn clean(a: &Value, id: &str, session: &str) {
     }
 }
 
+/// Whether an agent still has to be given what its kind says: that's published, and what the core then
+/// shows is what it's started with, so its record is what it got
+fn unbriefed(a: &Value) -> bool {
+    !text(field(a, "kind")).is_empty() && text(field(a, "brief-id")).is_empty()
+}
+
+fn brief(a: &Value, id: &str) {
+    let once = (id.to_string(), "briefed".to_string());
+    if STATE.with(|st| st.done.contains(&once)) {
+        return;
+    }
+    match kind::brief(a, id) {
+        Ok(()) => STATE.with_mut(|st| {
+            st.done.insert(once);
+        }),
+        Err(e) => tell(id, "ended", &e),
+    }
+}
+
 /// Start an agent; or, `again`, one that crashed
 fn start(a: &Value, id: &str, session: &str, again: bool) {
     let boxed = contained(a);
@@ -761,6 +796,7 @@ fn reconcile() -> Result<(), String> {
                 // one that was moved here ran before that: what became of it may still be on its way, from
                 // where that was signed. It isn't started again
                 Pane::Gone if !text(field(a, "was")).is_empty() => {}
+                Pane::Gone if unbriefed(a) => brief(a, &id),
                 Pane::Gone if !STATE.with(|st| st.done.contains(&(id.clone(), "running".to_string()))) => start(a, &id, &session, false),
                 Pane::Gone => {}
             },
@@ -826,7 +862,7 @@ fn init(_config: Value) -> Value {
 }
 
 #[export(name = "ntwk:agents/runner.setup")]
-fn setup(core: String, name: String, socket: String, workspaces: String, containers: bool, github_token: String) -> Value {
+fn setup(core: String, name: String, socket: String, workspaces: String, containers: bool, github_token: String, kinds: String) -> Value {
     let github_token = here(if github_token.is_empty() { GITHUB_TOKEN } else { &github_token });
     // one with a name is a test's, or for someone who keeps it apart: nothing's elsewhere
     let named = !socket.is_empty() && !socket.starts_with(|c| c == '/' || c == '~');
@@ -847,7 +883,7 @@ fn setup(core: String, name: String, socket: String, workspaces: String, contain
         (vec!["-S".to_string(), own], others)
     };
     let socket = [socket[0].clone(), socket[1].clone()];
-    STATE.set(State { core, key: String::new(), socket, elsewhere, found: BTreeMap::new(), containers, github_token, kept: None, workspaces, done: BTreeSet::new(), told: BTreeMap::new() });
+    STATE.set(State { core, key: String::new(), socket, elsewhere, found: BTreeMap::new(), containers, github_token, kinds, kept: None, workspaces, done: BTreeSet::new(), told: BTreeMap::new() });
     let r = call("announce", vec![s(&name)]).and_then(|k| match k {
         Value::String(k) => Ok(k),
         other => Err(format!("announce: {:?}", other)),

@@ -195,7 +195,7 @@ impl<'a> Judged<'a> {
         let mut order: Vec<&Old> = self.counts.iter().map(|id| &self.all[*id]).filter(|e| e.sm == start.id && !e.genesis()).collect();
         order.sort_by_key(|e| place(e));
         let mut a = rules::Agent::start(&start.author, |line| start.get(line), &start.rest);
-        order.iter().for_each(|e| a.apply(&e.kind, |line| e.get(line)));
+        order.iter().for_each(|e| a.apply(&e.kind, |line| e.get(line), &e.rest));
         a
     }
 }
@@ -343,6 +343,9 @@ fn was(m: &Moving) -> Result<(Is, Vec<String>), String> {
             repos: words(&a.repos),
             reads: words(&a.reads),
             container: a.within == rules::CONTAINER,
+            model: a.model,
+            kind: a.of_kind,
+            brief: a.brief_id,
             why: a.why.unwrap_or_default(),
             name: a.name,
             author: a.author,

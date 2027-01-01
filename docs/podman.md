@@ -102,7 +102,7 @@ store paths, and the container mounts the host's store read-only and its daemon'
 - basic tools (git, gh, tmux, jq, ripgrep, nix, sccache, ...) are the image's.
 
 **Claude Code is the host's**, found on the runner's PATH at each start. Everything that writes
-`~/.claude` is then one version. `ntwk-tickets` is the host's too.
+`~/.claude` is then one version. `ntwk-tickets` and `ntwk-agents` are the host's too.
 
 `ntwk-agents-podman` loads the image when podman hasn't got the one it was built with, and removes the ones before it once no
 container uses them. The image's paths need a gc root while it's in use, as the image itself only has links.
