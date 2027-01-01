@@ -1,19 +1,20 @@
 # Agents in podman containers
 
-How agents run in containers, as a second runtime beside tmux on the host, and why so. Ticket
-t-95dba1936e92. It was written as a design, with a prototype; [podman/](../podman) and the runner are now
-that, but for what [As built](#as-built) says. How to use it: the [README](../README.md#containers).
+How agents run in containers, and why so. Ticket
+t-95dba1936e92. It was written as a design, with a prototype, for a second runtime beside tmux on the host; since 2027-01-01 it's the
+default. [podman/](../podman) and the runner are now that, but for what [As built](#as-built) says. How to use it: the [README](../README.md#containers).
 
 **Why:** on 2026-12-26 twelve agents' Rust builds ran the box out of memory, and the kernel killed
 every agent and keeper. An agent's runaway should fail inside that agent, as an actor's does in Theater.
 
 **Decided by Colin (2026-12-26):** each agent has memory, CPU and pids limits; agents share
 `~/.claude`; the whole internet for now; the runner owns a container's whole life; tmux stays the
-default until this is proven.
+default until this is proven. (Containers are the default since 2027-01-01, ticket t-cba1b0ad1f74.)
 
 ## As built
 
-An agent's start asks for it (`--container`: `in container` in the event that starts it). The runner makes the container
+An agent is in one unless its start (`--host`) or its kind says it isn't; `in container`, in the event that starts it or the one with
+what its kind says, has that on record. The runner makes the container
 itself (`runner/src/container.rs`), with what `~/.config/ntwk-agents/runner.toml` says; its tmux pane runs Claude Code in it with
 `podman exec`; and the runner removes it after. Until 2027-01-01 a program in between, ntwk-agents-podman, did that (ticket
 t-cba1b0ad1f74). Three things aren't the runner's, but are done in the container, by `podman/room.rs`, which is in the image:
@@ -27,7 +28,7 @@ t-cba1b0ad1f74). Three things aren't the runner's, but are done in the container
   containers each tick, in turn. So with more agents, news of each comes a tick or two (of two seconds) later. It sets the
   answer on the agent's tmux session, with whether the agent has begun and how it ended, so a runner started again finds all that there.
 
-One container is made in each tick, as that takes a second or two and a tick has thirty. The image is given to podman
+One container is made in each tick, as that takes a second or two and a tick has thirty (so does fetching a PR, which counts as one). The image is given to podman
 each time (`podman load`, a tenth of a second, and nothing when it has it), so one that was removed comes back.
 
 Where this differs from the design below:

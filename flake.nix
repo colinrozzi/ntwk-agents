@@ -42,7 +42,7 @@
             name = "ntwk-agents-${dir}";
             src = lib.fileset.toSource {
               root = ./.;
-              fileset = lib.fileset.unions [ (./. + "/${dir}") ./core/manifest.toml ./runner/manifest.toml ./controller/manifest.toml ];
+              fileset = lib.fileset.unions [ (./. + "/${dir}") ./rules/src/target.rs ./core/manifest.toml ./runner/manifest.toml ./controller/manifest.toml ];
             };
             sourceRoot = "source/${dir}";
             cargoDeps = pkgs.rustPlatform.importCargoLock (vendored (./. + "/${dir}/Cargo.lock"));
@@ -85,7 +85,7 @@
               version = (lib.importTOML ./Cargo.toml).package.version;
               src = lib.fileset.toSource {
                 root = ./.;
-                fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ./podman/room.rs ./rules/src/agent.rs ];
+                fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ./podman/room.rs ./rules/src/target.rs ];
               };
               cargoLock = vendored ./Cargo.lock;
               nativeBuildInputs = [ pkgs.pkg-config ];

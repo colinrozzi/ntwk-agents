@@ -48,7 +48,7 @@ judged once, by the events it descends from.
 
 The rules are a state machine from the fleet to an accepting ntwk, whose events mirror the graph of the ones they
 accept (ntwk's PRINCIPLES.md and accepting/README.md). Every node that runs the rules writes one, signed with its own
-key: the runner's, the terminal's and each command's.
+key: the runner's and each command's.
 
 **Why:** the fleet viewer and the ntwk explorer can then read what counts without running the rules. The rules are
 pure, so no node knows better than another, and picking one to write for all would need them to agree.
@@ -81,9 +81,10 @@ CPU and process limits, and a runaway fails inside its own.
 keeper.
 
 **So:** agents can run in podman containers with limits, and all of them together have one
-([docs/podman.md](docs/podman.md)). It's a second runtime beside tmux until it's proven, and then the default. Work an agent causes elsewhere, such as in nix's daemon, needs a limit too.
+([docs/podman.md](docs/podman.md)). It was a second runtime beside tmux at first, and is now the default: an agent is in one
+unless its start or its kind says it isn't. Work an agent causes elsewhere, such as in nix's daemon, needs a limit too.
 
-*Decided 2026-12-26 (ticket t-95dba1936e92).*
+*Decided 2026-12-26 (ticket t-95dba1936e92). The default since ticket t-cba1b0ad1f74, 2027-01-01.*
 
 ## When memory is short, agents wait
 
@@ -150,6 +151,35 @@ an agent's word, is a program's work in the container (podman/room.rs).
 
 *Decided in the plan and its review, ticket t-cba1b0ad1f74.*
 
+## What an agent works on is settled once, by its runner
+
+`work theater`, `theater@main` or `theater#12` goes in the agent's start as it was written. The runner settles which repo
+and which commit that is, as it starts the agent. After that the workspace is where its `running` event says, and a worktree's repo is
+the one git says it's of.
+
+**Why:** the command may run on another machine, so only the runner knows where its repos are. And what a name leads to changes: with
+the folders in runner.toml edited, or a PR pushed to, an ended agent's workspace would be looked for in another place, not be found, and be
+called removed.
+
+**So:** nothing asks runner.toml or origin again for an agent that has begun. A name that leads to no repo or to two is an error, not a
+guess; and a PR's branch that can't be told is none. Origin doesn't say which is a PR's, so the agent and whoever started it are told
+which was taken for it, or that none was. An agent that never began leaves
+no workspace, as there's no event to say where it is.
+
+*Decided in the plan's review and in building, ticket t-cba1b0ad1f74.*
+
+## Stopping an agent is being done with it
+
+`stop` also removes its workspace, as the controller does when its ticket is done, and on the same terms: work that's nowhere else is
+kept, and it says where.
+
+**Why:** as two commands, the second was there to be forgotten, and then the workspace stayed on the disk.
+
+**So:** work that's kept is no failure, and `stop` can be asked again once it's pushed. They're still two events, `stop` and `clean`. Losing
+work takes `--force`, and then a name that only ever was one agent's.
+
+*Scoped in ticket t-cba1b0ad1f74, 2027-01-01; what `--force` takes: decided in building it.*
+
 ## A crashed agent is resumed once, and then it waits
 
 The runner resumes a crashed agent by itself the first time. If it crashes again, it waits for a person.
@@ -195,6 +225,9 @@ for the implementor of something to be the one to say when something is done".
 **So:** an agent's first message tells it to make its ticket done as its last act, signed by its runner. Nothing infers it
 from a merged PR, or from an agent being idle. This replaces "done is seen, not said" in docs/controllers.md.
 
+An agent of a kind is told that by its kind's brief instead, and by nothing else: whoever reviews or scopes a ticket hasn't done it when
+they finish, and only the kind knows. *(The plan of ticket t-cba1b0ad1f74, as its review has it.)*
+
 *Colin, 2027-01-01 (ticket t-7cd244e5249e).*
 
 ## An agent whose ticket is done is cleaned up, and no other
@@ -205,7 +238,9 @@ comment on the ticket says so. All it does is logged with why, and one switch tu
 
 **Why:** Colin, 2027-01-01: "lets just do the cleanup for right now".
 
-**So:** it links no PRs, and doesn't need the git ntwk.
+**So:** it links no PRs, and doesn't need the git ntwk. An agent that finishes with its ticket not done, as a reviewer does, is stopped by
+hand. Colin, 2027-01-01 (ticket t-cba1b0ad1f74): "lets not worry about finishing conditions too much yet. lets just let them hang and
+clean up manually and we can design a better cleanup system when we are done".
 
 *Scoped with Colin, 2027-01-01, as the coordinator passed it on (ticket t-7cd244e5249e). Only the quote is Colin's wording.*
 
