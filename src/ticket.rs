@@ -45,14 +45,36 @@ pub struct Ticket {
     #[serde(default)]
     owner: Option<String>,
     assignee: Option<String>,
+    /// the last of its plans, by id, and what the last review of that one says (ntwk-tickets from before plans
+    /// says nothing of them)
+    #[serde(default)]
+    plan: Option<String>,
+    #[serde(default)]
+    verdict: Option<String>,
     changes: Vec<Change>,
 }
 
 #[derive(serde::Deserialize)]
 struct Change {
+    #[serde(default)]
+    id: String,
     author: String,
     kind: String,
     text: String,
+    /// a plan's: the repos it changes
+    #[serde(default)]
+    targets: Vec<String>,
+    /// a plan-review's: which plan, and what it says of it
+    #[serde(default)]
+    plan: Option<String>,
+    #[serde(default)]
+    verdict: Option<String>,
+}
+
+impl Change {
+    fn by(&self) -> &str {
+        self.author.get(..8).unwrap_or(&self.author)
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -159,22 +181,38 @@ impl Ticket {
     }
 
     /// An agent's first message: the ticket, what else it was given, and how to report back. With
-    /// `has_kind`, what its runner puts a brief before
+    /// `has_kind`, what its runner puts a brief before. A long ticket is cut at its end, so how its plan stands is
+    /// first, and the reviews are before the plan: what's cut is then the plan's end, and not what to change in it
     pub fn brief(&self, more: &str, has_kind: bool) -> String {
         let most = if has_kind { MOST_WITH_KIND } else { MOST };
         let name = self.name();
         // by its id: a name may have anything in it, and this is for a shell
         let project = self.project_id.get(..12).unwrap_or(&self.project_id);
         let mut ticket = format!("# {}\n\nThis is ticket {name}, of the project {}. It's yours to do.\n", self.title, self.project);
+        let plan = self.plan.as_ref().and_then(|id| self.changes.iter().find(|c| c.kind == "plan" && c.id == *id));
+        if let Some(p) = plan {
+            let verdict = self.verdict.as_deref().unwrap_or("not reviewed yet");
+            ticket += &format!("\nIts plan is {}, for {}. How that stands: {verdict}.\n", p.id.get(..12).unwrap_or(&p.id), p.targets.join(", "));
+        }
         if !self.body.trim().is_empty() {
             ticket += &format!("\n{}\n", self.body.trim());
+        }
+        if let Some(p) = plan {
+            let reviews: Vec<&Change> = self.changes.iter().filter(|c| c.kind == "plan-review" && c.plan == self.plan).collect();
+            if !reviews.is_empty() {
+                ticket += "\n## Reviews of its plan, the last one last\n";
+            }
+            for r in reviews {
+                ticket += &format!("\n{} said {}{}\n", r.by(), r.verdict.as_deref().unwrap_or("nothing"), if r.text.trim().is_empty() { ".".to_string() } else { format!(":\n\n{}", r.text.trim()) });
+            }
+            ticket += &format!("\n## Its plan, by {}\n\n{}\n", p.by(), p.text.trim());
         }
         let comments: Vec<&Change> = self.changes.iter().filter(|c| c.kind == "comment").collect();
         if !comments.is_empty() {
             ticket += "\n## Comments on it\n";
         }
         for c in comments {
-            ticket += &format!("\n{} said:\n\n{}\n", c.author.get(..8).unwrap_or(&c.author), c.text.trim());
+            ticket += &format!("\n{} said:\n\n{}\n", c.by(), c.text.trim());
         }
         let mut rest = String::new();
         if !more.trim().is_empty() {
@@ -225,10 +263,10 @@ mod tests {
     use super::*;
 
     fn ticket(body: &str, comments: &[&str]) -> Ticket {
-        let change = |kind: &str, text: &str| Change { author: "ab".repeat(32), kind: kind.into(), text: text.into() };
+        let change = |kind: &str, text: &str| Change { id: String::new(), author: "ab".repeat(32), kind: kind.into(), text: text.into(), targets: vec![], plan: None, verdict: None };
         let mut changes = vec![change("status", "open"), change("link", "https://example.com")];
         changes.extend(comments.iter().map(|c| change("comment", c)));
-        Ticket { id: "3f9a2c".repeat(11)[..64].into(), project: "ntwk".into(), project_id: "cd".repeat(32), title: "Fix it".into(), body: body.into(), reporter: "aa".repeat(32), owner: None, assignee: None, changes }
+        Ticket { id: "3f9a2c".repeat(11)[..64].into(), project: "ntwk".into(), project_id: "cd".repeat(32), title: "Fix it".into(), body: body.into(), reporter: "aa".repeat(32), owner: None, assignee: None, plan: None, verdict: None, changes }
     }
 
     #[test]
@@ -240,6 +278,57 @@ mod tests {
         assert!(!b.contains("example.com") && !b.contains("It goes on"), "{b}");
         let bare = ticket("", &[]).brief("", false);
         assert!(!bare.contains("## Comments") && !bare.contains("## And"), "{bare}");
+    }
+
+    /// Give it a plan, with these reviews of it
+    fn planned(t: &mut Ticket, id: &str, text: &str, reviews: &[(&str, &str)]) {
+        let change = |kind: &str, text: &str| Change { id: String::new(), author: "cd".repeat(32), kind: kind.into(), text: text.into(), targets: vec![], plan: None, verdict: None };
+        t.changes.push(Change { id: id.repeat(64), targets: vec!["ntwk".into(), "ntwk-chat".into()], ..change("plan", text) });
+        for (verdict, text) in reviews {
+            t.changes.push(Change { plan: Some(id.repeat(64)), verdict: Some(verdict.to_string()), ..change("plan-review", text) });
+        }
+        t.plan = Some(id.repeat(64));
+        t.verdict = reviews.last().map(|(v, _)| v.to_string());
+    }
+
+    #[test]
+    fn a_brief_has_the_last_plan_and_its_reviews_before_the_comments() {
+        let mut t = ticket("It's broken.", &["on Mondays"]);
+        planned(&mut t, "1", "the first plan", &[("approve", "the first review")]);
+        planned(&mut t, "2", "the second plan", &[("changes", "mind the clock"), ("approve", "")]);
+        let b = t.brief("", false);
+        let at = |x: &str| b.find(x).unwrap_or_else(|| panic!("no {x:?} in {b}"));
+        let order = ["Its plan is 222222222222, for ntwk, ntwk-chat. How that stands: approve.", "It's broken.", "cdcdcdcd said changes:\n\nmind the clock", "cdcdcdcd said approve.\n", "the second plan", "on Mondays"].map(at);
+        assert!(order.is_sorted(), "{b}");
+        assert!(!b.contains("the first"), "{b}");
+
+        planned(&mut t, "3", "the third plan", &[]);
+        let b = t.brief("", false);
+        assert!(b.contains("Its plan is 333333333333, for ntwk, ntwk-chat. How that stands: not reviewed yet.") && b.contains("the third plan"), "{b}");
+        assert!(!b.contains("## Reviews") && !b.contains("the second"), "{b}");
+    }
+
+    #[test]
+    fn a_long_plan_is_cut_and_its_reviews_are_not() {
+        for (has_kind, most) in [(false, MOST), (true, MOST_WITH_KIND)] {
+            let mut t = ticket("It's broken.", &["the end"]);
+            planned(&mut t, "2", &"é".repeat(10_000), &[("changes", "mind the clock"), ("approve", "with the clock minded")]);
+            let b = t.brief("Mind the tests.", has_kind);
+            assert!(b.len() <= most, "{}", b.len());
+            for x in ["How that stands: approve.", "said changes:\n\nmind the clock", "said approve:\n\nwith the clock minded", "éé", "has all of it", "Mind the tests."] {
+                assert!(b.contains(x), "no {x:?} in {b}");
+            }
+            // and how it stands is there whatever else is long
+            t.body = "é".repeat(10_000);
+            assert!(t.brief("", has_kind).contains("How that stands: approve."));
+        }
+    }
+
+    #[test]
+    fn a_ticket_of_before_there_were_plans_is_read_too() {
+        let old = r#"{"id": "3f", "project": "p", "project_id": "cd", "title": "t", "body": "", "reporter": "aa", "assignee": null, "changes": [{"id": "1", "author": "aa", "kind": "comment", "text": "hm", "parents": [], "depth": 1}]}"#;
+        let b = serde_json::from_str::<Ticket>(old).unwrap().brief("", false);
+        assert!(b.contains("hm") && !b.contains("Its plan"), "{b}");
     }
 
     #[test]
