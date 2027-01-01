@@ -209,7 +209,7 @@ ntwk-agents work --kind reviewer menu-review ~/work/ntwk-chat "review https://gi
   they're `kind` and `brief`, whole.
 - A kind that isn't there, has no `brief.md`, or has something in its `kind.toml` that isn't one of these is an error:
   the agent ends, saying which, and the command exits 1.
-- The runner may read that folder, and nothing else of yours, and not write it. So a file there that's a link to
+- The runner may read that folder, and not write it. So a file there that's a link to
   somewhere outside it is refused.
 - A runner from before kinds starts the agent without its kind. The command then says so, and exits 1.
 
@@ -242,8 +242,8 @@ with the folders it may read. You attach to it, and it says what it's doing, as 
   room for it: until then it's `starting`, and its session says why (`stop` calls it off). In agents' builds, cargo's compilers,
   linkers and tests wait for room too, across containers. There's no limit on how many agents or builds there are.
 - **It has** its workspace, its repos' `.git`, `~/.claude` (so your settings, `auto` mode too, memories and
-  login), nix, the internet, and this machine's ntwk apps, with `ntwk-tickets` and `ntwk-agents` if they're on the
-  runner's PATH: so it can ask for another agent, which is then started by you, as it has your key. **It hasn't** the rest of your home:
+  login), nix, the internet, and this machine's ntwk apps, with `ntwk-tickets` and `ntwk-agents` if they're among
+  the runner's `programs` (below): so it can ask for another agent, which is then started by you, as it has your key. **It hasn't** the rest of your home:
   `--read <dir>` gives it a folder more, read-only.
 - **If it's killed** (or its container is, or the machine restarts) it's `crashed`, and the first time its runner
   resumes it by itself: a new container, the same conversation, and a message saying what happened. A second
@@ -253,17 +253,35 @@ with the folders it may read. You attach to it, and it says what it's doing, as 
 - **Its container** goes when it ends. Its own folder, `~/.local/share/ntwk-agents/containers/<session>` (its home
   and `/tmp`), goes with `clean`, which it needs even if it had no workspace.
 
-A runner needs, on its PATH, podman (rootless, on Linux with cgroups v2 and nix's daemon) and this repo's
-`ntwk-agents-podman`, which has the agents' image with it. Keep the link: it keeps the image from nix's
-garbage collection.
+A runner needs podman on its PATH (rootless, on Linux with cgroups v2 and nix's daemon), the agents' image, which is a
+package here, and to be told what they're made with. Keep the link: it keeps what the image needs from nix's garbage collection.
 
 ```sh
-nix build github:colinrozzi/ntwk-agents#podman -o ~/.local/share/ntwk-agents/podman
-ln -s ../share/ntwk-agents/podman/bin/ntwk-agents-podman ~/.local/bin/
+nix build github:colinrozzi/ntwk-agents#image -o ~/.local/share/ntwk-agents/image
 ```
 
+```toml
+# ~/.config/ntwk-agents/runner.toml: full paths, or from ~/
+image = "~/.local/share/ntwk-agents/image/image.tar.gz"
+# programs of this machine's that agents have too, by their names: Claude Code, and the apps to report with
+programs = ["/run/current-system/sw/bin/claude", "~/.nix-profile/bin/ntwk-tickets", "~/.nix-profile/bin/ntwk-agents"]
+
+# and these may be left out: they're as here
+github-token = "~/.config/ntwk-agents/github-token"
+[limits]
+memory = "8g"           # each agent's
+swap = "2g"
+cpus = 4
+pids = 2048
+all-memory = "18g"      # all of them together
+all-swap = "8g"
+```
+
+The runner reads it for each agent it starts in a container, so a change needs no restart. Without it, or with something wrong
+in it, such an agent ends and says so; others go on. It can't be a link to somewhere else.
+
 **GitHub:** agents in containers never get your own login. They get the token in
-`~/.config/ntwk-agents/github-token` (or `runner --github-token <file>`), for `gh` and for git over HTTPS;
+`~/.config/ntwk-agents/github-token` (or what runner.toml says), for `gh` and for git over HTTPS;
 with no such file they can read what's public, and push nothing. Make a
 [fine-grained token](https://github.com/settings/personal-access-tokens/new) for just the repositories agents
 work on, with read and write on *Contents* and *Pull requests*, and save it with `umask 077`. Agents started
@@ -381,12 +399,11 @@ another Theater, with types that don't match.
 `packages.<system>.app` is what the app runs, for another host to run it, as a machine's keeper does.
 It's a folder with the root, `agents-app.wasm`; the packages that spawns by name, `ntwk-node`,
 `agent-core`, `agent-runner` and `agent-controller` (each a `.wasm`); and `ntwk-node.toml`, which its setup takes last
-(app/app.pact). `src/runtime.rs` is the grant it needs. A runner whose agents may have containers is set up with
-`ntwk:agents/app.setup-with-containers`, granted running `ntwk-agents-podman` too; one set up with
-`ntwk:agents/app.setup`, as before, refuses them. Neither has [kinds](#kinds): that takes `ntwk:agents/app.setup-runner`,
-which is told the folder they're in, and `filesystem` granted on a folder that has both that and the app's home in it (your
-home, as a rule), since a handler has one path. The app hands on less: to its node its store, to the runner the kinds, to read
-only, and to its core none. A controller is set up with `ntwk:agents/app.setup-as-controller`, in a home
+(app/app.pact). `src/runtime.rs` is the grant it needs. A runner is set up with `ntwk:agents/app.setup-runner`, and granted
+running what runner/manifest.toml lists (podman and systemctl too, whether or not its agents have containers). It's told where your
+home is, for its [kinds](#kinds) and [runner.toml](#containers), and then needs `filesystem` granted on a folder that has both that
+and the app's home in it (your home, as a rule), since a handler has one path. The app hands on less: to its node its store,
+to the runner what its manifest names, and to its core none. A controller is set up with `ntwk:agents/app.setup-as-controller`, in a home
 of its own, granted running ntwk-tickets, and no runner's programs; its host is to ask `ntwk:agents/app.controller-standing`, and
 tell someone when it's failing, as this binary does (src/main.rs), for the app itself only logs it. Each has to be granted the keys `ntwk-node-*` beside yours and the runner's: its node makes one
 for itself (ntwk's docs/NODE-KEYS.md), and doesn't start without that. A host locks the app's home (`<home>/lock`),
@@ -426,7 +443,7 @@ agents-app                 app/             granted in src/runtime.rs
   ├── ntwk-node            ntwk's node/manifest.toml
   ├── agent-core           core/manifest.toml: agent-rules + ntwk-sync + ntwk-peers + ntwk-causal + ntwk-client + ntwk-accepting
   ├── agent-runner         runner/manifest.toml (on a runner): tmux, test, git, rmdir, and
-  │                                            ntwk-agents-podman if it may; nothing else
+  │                                            podman and systemctl; nothing else
   └── agent-controller     controller/manifest.toml (on a controller): ntwk-tickets; nothing else
 ```
 
@@ -434,7 +451,8 @@ agents-app                 app/             granted in src/runtime.rs
 rules/   agent-rules, a package: the events, which count, what an agent is by them (src/agent.rs), the
          sync policy
 core/    the agent core's entry: composed with agent-rules, ntwk-sync, ntwk-peers, ntwk-causal, ntwk-client and ntwk-accepting
-runner/  the runner: reconciles the agents that name it with its tmux sessions, each tick; src/kind.rs reads kinds
+runner/  the runner: reconciles the agents that name it with its tmux sessions, each tick; src/kind.rs reads kinds,
+         and src/container.rs makes, runs in and removes an agent's container
 controller/  the controller: what follows from an event, by rules
 app/     the root actor: the tree above, and restarts; it dies if it gives up on a child
 src/     the host: runtime.rs (the runtime and the root), lib.rs (App), main.rs (runner, terminal),
@@ -448,8 +466,8 @@ tests/   agents.rs: a front end and a runner, with real tmux on a socket of the 
          containers.rs: agents in containers, with a stand-in for podman;
          restarts.rs: the root's restarts, and giving up
          room.rs: what agents' builds wait with
-podman/  ntwk-agents-podman, which makes, runs in and removes an agent's container, and its image; room.rs,
-         what has builds and new agents wait for memory; memory-test.nix, ten agents building at once in a
+podman/  the image of agents in containers; room.rs, the program in it that starts an agent, and
+         has it and builds wait for memory; memory-test.nix, ten agents building at once in a
          VM, with real podman: `nix build -L .#memory-test` (it needs KVM, and 6 GB for a few minutes)
 spike/   the first spike: Claude Code driven through Theater's process handler
 ```

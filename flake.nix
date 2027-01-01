@@ -13,7 +13,7 @@
     ntwk-tickets.url = "github:colinrozzi/ntwk-tickets";
   };
 
-  outputs = { nixpkgs, ntwk, ntwk-tickets, ... }:
+  outputs = { self, nixpkgs, ntwk, ntwk-tickets, ... }:
     let
       inherit (nixpkgs) lib;
       eachSystem = f: lib.genAttrs (lib.attrNames ntwk.packages) (system:
@@ -34,7 +34,7 @@
       vendored = lockFile: { inherit lockFile; allowBuiltinFetchGit = true; };
     in
     {
-      packages = eachSystem (pkgs: ntwkPkgs: _:
+      packages = eachSystem (pkgs: ntwkPkgs: system:
         let
           # One of the actors, built as build.sh does. The manifests are for the root, which has its
           # children's built in
@@ -106,11 +106,10 @@
               meta.mainProgram = "ntwk-agents";
             };
         } // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (rec {
-          # What a runner needs on its PATH to run agents in containers: ntwk-agents-podman, and the
-          # agents' image, which is this package's to keep
-          podman = import ./podman/image.nix { inherit pkgs; };
+          # The image of agents in containers, for a runner's runner.toml: its links into the store are this package's to keep
+          image = import ./podman/image.nix { inherit pkgs; };
           # many agents building at once, in a VM: run by hand
-          memory-test = import ./podman/memory-test.nix { inherit pkgs podman; };
+          memory-test = import ./podman/memory-test.nix { inherit pkgs image; agents = self.packages.${system}.default; };
         }));
 
       # What build.sh needs, and the tests but one

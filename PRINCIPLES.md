@@ -123,6 +123,33 @@ It makes an agent's container, and it removes it.
 
 *Decided 2026-12-26 (ticket t-95dba1936e92).*
 
+And it does so itself, in its actor, granted `podman`. There used to be a program between them, ntwk-agents-podman, so that the
+runner was never granted podman itself.
+
+**Why:** Colin, 2027-01-01: "I kind of think putting it all in the theater actor is ideal. What are we saving ourselves from by
+putting it in a bash command?" It only guarded the runner against its own bugs, as Theater grants a program by its path, whatever
+its arguments.
+
+**So:** if a narrower grant is ever needed, it belongs in Theater, as one that limits a program's arguments. What a container
+is made with is the machine's, in `~/.config/ntwk-agents/runner.toml`, and nothing of it is on a PATH.
+
+*Colin, 2027-01-01 (ticket t-cba1b0ad1f74).*
+
+## The runner never reads what's secret, nor a file an agent can write
+
+The GitHub token and your `~/.claude.json` are only mounted in containers, and read in there. What an agent says it's doing is asked
+of its container.
+
+**Why:** Theater keeps all that an actor is told in its chain: what a host call answers, and what a program is given and says.
+And its `read-file` waits for whoever writes to a pipe, and reads a file whole however big, so an agent could hold up its
+runner, and with it every other agent.
+
+**So:** the token is a file an agent can see in its container. It had it in its environment already. What the runner may read is
+named, file by file, in runner/manifest.toml, and doesn't have the folder the token is in. Something new that needs a secret, or
+an agent's word, is a program's work in the container (podman/room.rs).
+
+*Decided in the plan and its review, ticket t-cba1b0ad1f74.*
+
 ## A crashed agent is resumed once, and then it waits
 
 The runner resumes a crashed agent by itself the first time. If it crashes again, it waits for a person.
@@ -138,8 +165,8 @@ is for agents in containers.
 It gets its own work and what every agent needs. Anything more is named: extra folders in its start, read-only,
 and GitHub through a token made for agents, never a person's own login.
 
-**So:** there's nothing to give by accident. A new thing for agents to reach is a line in podman/ntwk-agents-podman or in a
-start. The internet is open for now, to be tightened later; `ntwk-me.key` is in containers only until each node has a key
+**So:** there's nothing to give by accident. A new thing for agents to reach is a line in runner/src/container.rs, in the runner's
+`programs` (runner.toml), or in a start. The internet is open for now, to be tightened later; `ntwk-me.key` is in containers only until each node has a key
 of its own.
 
 *Decided 2026-12-26 and 2026-12-27 (ticket t-95dba1936e92, Colin's answers 1, 3 and 4).*

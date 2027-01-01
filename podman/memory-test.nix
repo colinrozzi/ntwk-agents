@@ -1,5 +1,5 @@
-# Many agents at work at once, on a machine in a VM: real podman, systemd and cgroups, and
-# ntwk-agents-podman as a runner uses it. It takes a minute or two, and isn't in the test suite:
+# Many agents at work at once, on a machine in a VM: real podman, systemd and cgroups, and a
+# runner that makes their containers. It takes a minute or two, and isn't in the test suite:
 #
 #   nix build -L .#memory-test && cat result/report
 #
@@ -7,7 +7,7 @@
 # Ten agents hold 170 MB each, as Claude Code waiting does (1 GB there). Then all of them build at the
 # same moment: four steps at once, each of 130 to 230 MB (0.8 to 1.4 GB), and last a test of 700 MB
 # (4 GB). Together that's more than there is, so with nobody waiting the kernel kills some.
-{ pkgs, podman, strict ? true }:
+{ pkgs, agents, image, strict ? true }:
 let
   # hold <MB> <seconds>: fill that much memory over a second, as compressible as a program's usually is,
   # and keep using it
@@ -55,6 +55,14 @@ let
     echo "$failed $alive" > $out.done
     sleep infinity
   '';
+  settings = pkgs.writeText "runner.toml" ''
+    image = "${image}/image.tar.gz"
+    [limits]
+    memory = "1365m"
+    swap = "341m"
+    all-memory = "3072m"
+    all-swap = "1365m"
+  '';
 in
 pkgs.testers.runNixOSTest {
   name = "ntwk-agents-memory";
@@ -64,11 +72,7 @@ pkgs.testers.runNixOSTest {
     boot.kernel.sysctl."vm.panic_on_oom" = pkgs.lib.mkForce 0;
     zramSwap = { enable = true; memoryPercent = 50; };
     users.users.colin = { isNormalUser = true; linger = true; uid = 1000; autoSubUidGidRange = true; };
-    environment.systemPackages = [ podman pkgs.tmux pkgs.git ];
-    environment.sessionVariables = {
-      NTWK_AGENT_MEMORY = "1365m"; NTWK_AGENTS_MEMORY = "3072M";
-      NTWK_AGENT_SWAP = "341m"; NTWK_AGENTS_SWAP = "1365M";
-    };
+    environment.systemPackages = [ agents pkgs.tmux pkgs.git ];
   };
   testScript = ''
     import os
@@ -81,14 +85,15 @@ pkgs.testers.runNixOSTest {
 
     machine.wait_for_unit("multi-user.target")
     machine.wait_for_unit("user@1000.service")
-    me("mkdir -p work .claude")
-    # the first loads the image, and the others wait for that
+    me("mkdir -p work .config/ntwk-agents && cp ${settings} .config/ntwk-agents/runner.toml")
+    me("ntwk-agents runner --name test >runner.log 2>&1 &")
+    machine.wait_until_succeeds("grep -q 'running the agents' /home/colin/runner.log", timeout=60)
     for i in range(AGENTS):
-        me(f"tmux new-session -d -s a{i} -x 200 -y 50 \"ntwk-agents-podman run a{i} --runner test --dir /home/colin/work -- ${agent} a{i} 2>&1 | tee work/a{i}.log\"")
+        me(f"ntwk-agents run --container a{i} /home/colin/work ${agent} a{i}")
     try:
         machine.wait_until_succeeds(f"test $(ls /home/colin/work/*.up | wc -l) = {AGENTS}", timeout=60)
     except Exception:
-        print(machine.execute("tail -n 5 /home/colin/work/*.log; free -m")[1])
+        print(machine.execute("tail -n 50 /home/colin/runner.log; free -m")[1])
         raise
     print(machine.succeed(f"cat {slice}/memory.max {slice}/memory.swap.max {slice}/memory.current; free -m"))
     machine.succeed("(while sleep 0.5; do awk '/MemAvailable/ {print $2}' /proc/meminfo; done > /tmp/available) >/dev/null 2>&1 &")

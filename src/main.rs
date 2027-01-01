@@ -1,7 +1,7 @@
 //! `ntwk-agents`: start and manage coding agents on ntwk. The runtime and what runs in it:
 //! src/runtime.rs.
 //!
-//!   ntwk-agents runner [--name <name>] [--workspaces <dir>] [--socket <path>] [--github-token <file>]
+//!   ntwk-agents runner [--name <name>] [--workspaces <dir>] [--socket <path>]
 //!                                         run the agents started on this runner, in tmux; their
 //!                                         workspaces go in <dir>, else beside their repos, in .agents
 //!   ntwk-agents controller [--cleanup on|off] [--as coordinator] [--give-up <failures>]
@@ -32,10 +32,9 @@ use std::time::Duration;
 use ntwk_agents::{Agent, App, ControllerOptions, Options, Runner, RunnerOptions, Start, UNLISTED};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
-const USAGE: &str = "usage: ntwk-agents runner [--name <name>] [--workspaces <dir>] [--socket <path>] [--github-token <file>]
-                                             --socket: tmux's, else $XDG_RUNTIME_DIR/tmux-<uid>/default;
-                                             --github-token: what agents in containers get, else in
-                                             ~/.config/ntwk-agents/github-token
+const USAGE: &str = "usage: ntwk-agents runner [--name <name>] [--workspaces <dir>] [--socket <path>]
+                                             --socket: tmux's, else $XDG_RUNTIME_DIR/tmux-<uid>/default.
+                                             What it makes containers with: ~/.config/ntwk-agents/runner.toml
        ntwk-agents controller [--cleanup on|off] [--as coordinator] [--give-up <failures>]
                                              stops an agent once its ticket is done, and cleans its
                                              workspace (kept, and said on the ticket, if that loses work);
@@ -352,15 +351,15 @@ fn where_(a: &Agent) -> String {
 }
 
 fn runner_args(args: &[&str]) -> Result<RunnerOptions, String> {
-    let mut o = RunnerOptions { name: hostname(), containers: true, kinds: ntwk_agents::default_kinds(), ..RunnerOptions::default() };
+    let mut o = RunnerOptions { name: hostname(), home: std::env::var_os("HOME").map(PathBuf::from), ..RunnerOptions::default() };
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match (*a, it.next()) {
             ("--name", Some(n)) => o.name = n.to_string(),
             ("--workspaces", Some(w)) => o.workspaces = Some(PathBuf::from(full(w)?)),
             ("--socket", Some(s)) => o.socket = Some(full(s)?),
-            ("--github-token", Some(t)) => o.github_token = Some(PathBuf::from(full(t)?)),
-            (o @ ("--name" | "--workspaces" | "--socket" | "--github-token"), None) => return Err(format!("{o} wants a value\n{USAGE}")),
+            ("--github-token", _) => return Err("--github-token is now github-token in ~/.config/ntwk-agents/runner.toml: README.md, Containers".to_string()),
+            (o @ ("--name" | "--workspaces" | "--socket"), None) => return Err(format!("{o} wants a value\n{USAGE}")),
             (o, _) => return Err(format!("runner has no option {o}\n{USAGE}")),
         }
     }

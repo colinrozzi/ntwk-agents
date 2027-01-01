@@ -182,7 +182,7 @@ fn claude_codes_hooks_say_what_its_doing() {
     assert_eq!(hook(&server, &commands("PreToolUse")[1], input), said("waiting", "Which one?"));
 }
 
-/// In a container a hook writes a file in the agent's home, for ntwk-agents-podman to pass on
+/// In a container a hook writes a file in the agent's home, which the runner asks the container for
 #[test]
 fn in_a_container_the_hooks_say_it_in_a_file() {
     let home = tempfile::tempdir().unwrap();

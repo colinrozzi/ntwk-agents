@@ -21,9 +21,9 @@ async fn a_core_that_keeps_ending_takes_the_root_with_it_in_the_end() {
     let home = home.path().canonicalize().unwrap();
     let sync = ntwk_syncer::free_address().unwrap();
     let rt = runtime::start(&home, &home, keys.path(), vec![sync.clone()], None, true).unwrap();
-    let root = rt.spawn_root(&home, vec![sync.clone()], false, false, false, None).await.unwrap();
-    let args = [home.to_str().unwrap(), &sync, "", "", "", ntwk_host::NODE_MANIFEST];
-    runtime::call(&root, "ntwk:agents/app.setup", args.iter().map(|a| Value::String(a.to_string())).collect()).await.unwrap();
+    let root = rt.spawn_root(&home, vec![sync.clone()], false, false, None).await.unwrap();
+    let args = [home.to_str().unwrap(), &sync, "", "", "", "", ntwk_host::NODE_MANIFEST];
+    runtime::call(&root, "ntwk:agents/app.setup-runner", args.iter().map(|a| Value::String(a.to_string())).collect()).await.unwrap();
 
     // five times it's started again
     for n in 1..=5 {
