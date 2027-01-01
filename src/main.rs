@@ -208,4 +208,3 @@ fn full(dir: &str) -> Result<String, String> {
     let p = if p.is_absolute() { p } else { std::env::current_dir().map_err(|e| e.to_string())?.join(p) };
     Ok(std::fs::canonicalize(&p).unwrap_or(p).to_string_lossy().into_owned())
 }
-
