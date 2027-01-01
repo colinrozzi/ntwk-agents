@@ -19,6 +19,8 @@ use crate::{container, field, git, here, is_dir, log, parent, run, run_within, s
 pub const WORKSPACE: &str = "@ntwk-workspace";
 pub const NOTE: &str = "@ntwk-note";
 
+/// The longest note, in bytes: the rules take 1024, and why a workspace was kept has a word or two before it
+const NOTE_MAX: usize = 1000;
 /// The longest fetching a PR may take, in milliseconds
 const FETCH: u64 = 20_000;
 /// The longest it takes over an agent's build output
@@ -27,7 +29,7 @@ const SWEEP: u64 = 30_000;
 pub struct Workspace {
     pub dir: String,
     pub branch: String,
-    /// what its agent is told of it, and whoever started that: that a PR's has no branch to push to. Or ""
+    /// what its agent is told of it, and whoever started that: where a push goes of a PR's. Or ""
     pub note: String,
     pub trees: Vec<Tree>,
 }
@@ -48,9 +50,20 @@ pub fn is_remote(a: &Value) -> bool {
     targets(&text(field(a, "repos"))).is_ok_and(|all| all.iter().any(|t| matches!(t.at, At::Pull(_))))
 }
 
+/// What the rules take for a note, or for why: with a longer one, its agent could be neither running nor stopped
+fn cut(mut note: String) -> String {
+    const MORE: &str = " ... (cut: there is more)";
+    if note.len() > NOTE_MAX {
+        let to = (0..=NOTE_MAX - MORE.len()).rev().find(|i| note.is_char_boundary(*i)).unwrap_or(0);
+        note.truncate(to);
+        note.push_str(MORE);
+    }
+    note
+}
+
 fn at(dir: String, note: String, targets: &[Target], session: &str) -> Workspace {
     let tree = |t: &Target| Tree { path: format!("{dir}/{}", t.name()), pull: if let At::Pull(n) = t.at { Some(format!("refs/remotes/pull/{n}/{session}")) } else { None } };
-    Workspace { trees: targets.iter().map(tree).collect(), branch: format!("agent/{session}"), dir, note }
+    Workspace { trees: targets.iter().map(tree).collect(), branch: format!("agent/{session}"), dir, note: cut(note) }
 }
 
 /// The repo a target names, on this machine
@@ -125,7 +138,7 @@ pub fn make(a: &Value, session: &str) -> Result<Option<Workspace>, String> {
             }
         }
     }
-    w.note = notes.join(" ");
+    w.note = cut(notes.join(" "));
     Ok(Some(w))
 }
 
@@ -158,13 +171,16 @@ fn add(t: &Target, repo: &str, tree: &Tree, branch: &str, base: &str) -> Result<
         }
     }
     let Some(branches) = pushes else { return Ok(None) };
+    let At::Pull(n) = t.at else { return Ok(None) };
     let none = match &branches[..] {
-        [to] if pushes_to(repo, &tree.path, branch, to)? => return Ok(None),
+        // that it's the PR's is a guess: origin only says what commit each is at
+        [to] if pushes_to(repo, &tree.path, branch, to)? => {
+            return Ok(Some(format!("{}#{n}: a plain `git push` there goes to origin's branch {to}. It's taken for the PR's, as the only one at its commit: if it isn't, name the branch it's for.", t.repo)));
+        }
         [to] => format!("its branch is {to}, and this repo is set up so that it can't be made where a push goes"),
         [] => "origin has no branch of its own for it (it's a fork's, or its branch is gone)".to_string(),
         many => format!("{} branches of origin are at its commit ({})", many.len(), many.iter().take(5).map(|b| b.as_str()).collect::<Vec<_>>().join(", ")),
     };
-    let At::Pull(n) = t.at else { return Ok(None) };
     Ok(Some(format!("{}#{n}: {none}, so a plain `git push` there goes nowhere: name the branch it's for.", t.repo)))
 }
 
@@ -188,7 +204,7 @@ fn pushes_to(repo: &str, tree: &str, branch: &str, to: &str) -> Result<bool, Str
 }
 
 /// Fetch a PR's head to a ref. Answers the branches of origin that are at that commit: one is the PR's own, more can't be
-/// told apart. Origin's default one isn't: a PR that was merged, its branch gone, may be where that is
+/// told apart. Origin's default one alone is none: a PR that was merged, its branch gone, may be where that is
 fn fetch(repo: &str, n: &str, to: &str) -> Result<Vec<String>, String> {
     let head = format!("refs/pull/{n}/head");
     let (code, out, e) = git(repo, &["ls-remote", "--symref", "origin", "HEAD", &head, "refs/heads/*"])?;
@@ -197,8 +213,9 @@ fn fetch(repo: &str, n: &str, to: &str) -> Result<Vec<String>, String> {
     }
     let lines: Vec<(&str, &str)> = out.lines().filter_map(|l| l.split_once('\t')).collect();
     let commit = lines.iter().find(|(_, name)| *name == head).map(|(c, _)| *c).ok_or(format!("origin has no PR {n}"))?;
-    let default = lines.iter().find_map(|(c, name)| c.strip_prefix("ref: ").filter(|_| *name == "HEAD"));
-    let branches: Vec<String> = lines.iter().filter(|(c, name)| *c == commit && Some(*name) != default).filter_map(|(_, name)| name.strip_prefix("refs/heads/")).map(|b| b.to_string()).collect();
+    let default = lines.iter().find_map(|(c, name)| c.strip_prefix("ref: refs/heads/").filter(|_| *name == "HEAD"));
+    let there: Vec<&str> = lines.iter().filter(|(c, _)| *c == commit).filter_map(|(_, name)| name.strip_prefix("refs/heads/")).collect();
+    let branches = if there.len() == 1 && there.first().copied() == default { Vec::new() } else { strs(&there) };
     let mut args = strs(&["-C", repo, "fetch", "--quiet", "--no-tags", "origin", &format!("+{head}:{to}")]);
     if let [b] = &branches[..] {
         args.push(format!("+refs/heads/{b}:refs/remotes/origin/{b}"));
@@ -218,10 +235,15 @@ impl Workspace {
                 continue;
             }
             let name = crate::base_name(tree);
-            if let Ok((0, out, _)) = git(tree, &["status", "--porcelain"]) {
-                if !out.trim().is_empty() {
-                    return Some(format!("uncommitted changes in {}", name));
-                }
+            // (what can't be told may be lost)
+            let asked = |args: &[&str]| match git(tree, args) {
+                Ok((0, out, _)) => Ok(out),
+                Ok((_, _, e)) | Err(e) => Err(cut(format!("git can't tell what's in {name}: {}", e.trim().replace('\n', " ")))),
+            };
+            match asked(&["status", "--porcelain"]) {
+                Ok(out) if out.trim().is_empty() => {}
+                Ok(_) => return Some(format!("uncommitted changes in {}", name)),
+                Err(e) => return Some(e),
             }
             // commits that only its branch has, or another it has gone over to: on no other branch, and on no remote
             let own = format!("--exclude={}", self.branch);
@@ -230,11 +252,22 @@ impl Workspace {
                 // on no branch
                 _ => own.clone(),
             };
-            if let Ok((0, out, _)) = git(tree, &["log", "--oneline", "HEAD", "--not", &own, &at, "--branches", "--remotes"]) {
-                let n = out.lines().filter(|l| !l.trim().is_empty()).count();
-                if n > 0 {
-                    return Some(format!("{} commit{} in {} on no remote", n, if n == 1 { "" } else { "s" }, name));
-                }
+            // from where it is, and from its own branch, which goes with the workspace: it may have left commits there.
+            // (either may be of no commit: it can remove the one, and start anew on the other)
+            let mine = format!("refs/heads/{}", self.branch);
+            let from = ["HEAD", &mine].into_iter().filter(|r| matches!(git(tree, &["rev-parse", "--verify", "--quiet", r]), Ok((0, ..))));
+            let mut args = vec!["log", "--oneline"];
+            args.extend(from);
+            if args.len() == 2 {
+                continue;
+            }
+            args.extend(["--not", &own, &at, "--branches", "--remotes"]);
+            let n = match asked(&args) {
+                Ok(out) => out.lines().filter(|l| !l.trim().is_empty()).count(),
+                Err(e) => return Some(e),
+            };
+            if n > 0 {
+                return Some(format!("{} commit{} in {} on no remote", n, if n == 1 { "" } else { "s" }, name));
             }
         }
         None

@@ -66,8 +66,9 @@ ntwk-agents work [--kind <kind>] [--ticket <ticket>] [--name <name>] [--runner <
   machine, quote it: `'~/work/theater'`.
 - `theater@main`: from a branch, a tag or a commit. Else from where that repo's checkout is.
 - `theater#12`: PR 12's head, as origin has it now. The agent's branch is its own (`agent/<session>`), and a plain `git push`
-  goes to the PR's. If origin has no branch for it (it's a fork's, or its branch is gone), or several are at the
-  same commit, a push goes nowhere by itself: the command says so, and so does the agent's first message. For this the runner turns on git's
+  goes to the PR's. Origin only says which commit each branch is at, so the one at the PR's is taken for its own, and the command and
+  the agent's first message name it. If there's none (it's a fork's, or its branch is gone), or several, no push goes anywhere by
+  itself, and they say that. For this the runner turns on git's
   `extensions.worktreeConfig` in the repo, as that push is set for the one worktree.
 
 Which repo and which commit that is, the runner settles once, as it starts the agent.
@@ -501,7 +502,7 @@ And these about an agent, each naming it (`agent <id>`):
 | event | counts if written by | says |
 |---|---|---|
 | `briefed` | its runner, once, before it runs one with a kind | the brief it got and its sha256, and what holds for it: `in container`, `reads`, `model` |
-| `running` | its runner | its tmux session: how to attach; with repos, its workspace and branch, and a note of what there is to know of that (a PR has no branch to push to); the tmux socket |
+| `running` | its runner | its tmux session: how to attach; with repos, its workspace and branch, and a note of what there is to know of that (where a push goes of a PR's); the tmux socket |
 | `activity` | its runner, when it changes | what it's doing: `working`, `idle`, `waiting`, `done`, `blocked` or `silent`, and a short note, or since when |
 | `stop` | whoever started it | stop it |
 | `crashed` | its runner | it was killed, and could be resumed (in a container): why |

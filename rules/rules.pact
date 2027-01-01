@@ -45,7 +45,7 @@
 //   kind running\nsession <session>\n[workspace <dir>\nbranch <branch>\n[note <note>\n]][socket <path>\n]
 //                                               by its runner: it's running; attach to <session>,
 //                                               on tmux's socket <path>. <note>: what there is to know of its workspace,
-//                                               such as that a PR has no branch of origin's to push to
+//                                               such as where a push goes of a PR's
 //   kind activity\nis <what>\n[note <note>\n][since <seconds>\n]
 //                                               by its runner, while it runs: what it's doing.
 //                                               As it says itself: working; idle, its turn is over
@@ -125,7 +125,7 @@ record agent {
     // once running: the workspace, and its branch
     workspace: string,
     branch: string,
-    // what there is to know of it: that a PR's has no branch to push to. Or ""
+    // what there is to know of it: where a push goes of a PR's. Or ""
     workspace-note: string,
     // what it's for: an id (a ticket's), or ""
     for: string,

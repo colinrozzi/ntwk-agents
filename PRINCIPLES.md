@@ -162,7 +162,8 @@ the folders in runner.toml edited, or a PR pushed to, an ended agent's workspace
 called removed.
 
 **So:** nothing asks runner.toml or origin again for an agent that has begun. A name that leads to no repo or to two is an error, not a
-guess; and a PR's branch that can't be told is none, and the agent and whoever started it are told so. An agent that never began leaves
+guess; and a PR's branch that can't be told is none. Origin doesn't say which is a PR's, so the agent and whoever started it are told
+which was taken for it, or that none was. An agent that never began leaves
 no workspace, as there's no event to say where it is.
 
 *Decided in the plan's review and in building, ticket t-cba1b0ad1f74.*

@@ -60,7 +60,7 @@ pub struct Agent {
     /// once running: its workspace, and the branch it works on there
     pub workspace: String,
     pub branch: String,
-    /// what there is to know of that workspace: that a PR's has no branch to push to. Or empty
+    /// what there is to know of that workspace: where a push goes of a PR's. Or empty
     pub workspace_note: String,
     /// what it's for, by id (a ticket of ntwk-tickets), or empty
     pub r#for: String,

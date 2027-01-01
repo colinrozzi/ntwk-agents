@@ -304,6 +304,8 @@ async fn a_workspace_with_work_that_isnt_pushed_is_kept_and_its_ticket_says_so()
     // the coordinator's does stop that one, and comments as it; and one that starts again doesn't say it twice
     let (_coordinators, _) = w.controller(&["--as", "coordinator"]);
     w.until("the coordinator's comment", async || Some(w.comments(&theirs_t).await).filter(|c| c.len() == 1 && c[0].0 == coordinator)).await;
+    let said = &w.comments(&theirs_t).await[0].1;
+    assert!(said.contains(&format!("`ntwk-agents stop --as coordinator {0}` removes it; if it isn't wanted, `ntwk-agents stop --as coordinator --force {0}`", theirs.session)), "{said}");
     drop(_coordinators);
     let (_again, log) = w.controller(&[]);
     for a in [&dirty, &unpushed] {

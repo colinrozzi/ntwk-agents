@@ -308,7 +308,9 @@ fn see_to(id: &str) -> Result<(), String> {
                 leave(&a, "its ticket says already that its workspace was kept".to_string());
             } else {
                 let (place, branch) = (text(&a, "workspace"), text(&a, "branch"));
-                let said = format!("{}: {}.\n\nIt's in {}, on {}. Once what's there is pushed, `ntwk-agents stop {}` removes it; if it isn't wanted, `ntwk-agents stop --force {}`.\n\n(ntwk-agents' controller)", start, kept, place, branch, who, who);
+                // only whoever started it may stop it
+                let signed = if STATE.with(|st| st.as_coordinator) { " --as coordinator" } else { "" };
+                let said = format!("{}: {}.\n\nIt's in {}, on {}. Once what's there is pushed, `ntwk-agents stop{signed} {who}` removes it; if it isn't wanted, `ntwk-agents stop{signed} --force {who}`.\n\n(ntwk-agents' controller)", start, kept, place, branch);
                 let mut args = if STATE.with(|st| st.as_coordinator) { vec!["--as", "coordinator"] } else { Vec::new() };
                 args.extend([t.as_str(), &said]);
                 tickets("comment", &args)?;

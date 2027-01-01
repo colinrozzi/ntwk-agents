@@ -324,6 +324,55 @@ async fn stop_keeps_work_that_would_be_lost_until_it_is_pushed_or_forced() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stop_keeps_commits_that_the_agent_has_left_on_its_branch() {
+    let w = World::new("left");
+    let _r = w.runner().await;
+    let one = w.repo();
+    let line = w.ok(&["work", "--host", "--name", "leaver", &one]).await;
+    let tree = w.at("src/.agents").join(session(&line)).join("one");
+    let kept = async |why: &str| {
+        let said = w.ok(&["stop", "leaver"]).await;
+        assert!(said.contains(&format!("workspace kept: {why}, in ")), "{said}");
+    };
+    git(&tree, &["commit", "-q", "--allow-empty", "-m", "work"]);
+    let work = git(&tree, &["rev-parse", "HEAD"]);
+    // on no branch, then on another, and then on one with no commit yet
+    git(&tree, &["checkout", "-q", "--detach", "HEAD~1"]);
+    kept("1 commit in one on no remote").await;
+    git(&tree, &["checkout", "-q", "-b", "other"]);
+    kept("1 commit in one on no remote").await;
+    git(&tree, &["checkout", "-q", "--orphan", "anew"]);
+    git(&tree, &["rm", "-rqf", "."]);
+    kept("1 commit in one on no remote").await;
+    assert_eq!(git(Path::new(&one), &["rev-parse", &format!("agent/{}", session(&line))]), work);
+
+    // once another branch has it, it can go
+    git(Path::new(&one), &["branch", "saved", &work]);
+    assert_eq!(w.ok(&["stop", "leaver"]).await, "ended: stopped; workspace removed");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agent_with_much_to_know_of_its_workspace_runs_and_stops() {
+    let w = World::new("long");
+    let _r = w.runner().await;
+    // forks' PRs, each with its path in what's said of it. (Of two bytes a letter: it may be cut between letters only)
+    let src = w.at(&"é".repeat(100));
+    let all: Vec<String> = (0..6).map(|i| repo(&src.join(format!("r{i}")))).collect();
+    for r in &all {
+        // (a folder may be its own origin)
+        git(Path::new(r), &["update-ref", "refs/pull/1/head", &git(Path::new(r), &["commit-tree", "-m", "PR", "main^{tree}"])]);
+        git(Path::new(r), &["remote", "add", "origin", r]);
+    }
+    let targets: Vec<String> = all.iter().map(|r| format!("{r}#1")).collect();
+    let line = w.ok(&[&["work", "--host", "--name", "many"][..], &targets.iter().map(|t| t.as_str()).collect::<Vec<_>>()].concat()).await;
+    let note = w.json("ls").await[0]["workspace_note"].as_str().unwrap().to_string();
+    assert!(note.starts_with(&format!("{}: origin has no branch", targets[0])) && note.ends_with(" ... (cut: there is more)"), "{note}");
+    assert!((990..=1024).contains(&note.len()), "{}", note.len());
+    assert_eq!(w.ok(&["stop", "many"]).await, "ended: stopped; workspace removed");
+    assert!(!w.has(session(&line)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_repo_goes_by_its_name_on_the_runner() {
     let w = World::new("names");
     let _r = w.runner().await;
@@ -391,7 +440,9 @@ async fn a_pr_is_checked_out_and_a_push_goes_to_its_branch() {
     git(&one, &["worktree", "add", "-q", "-b", "fix", &w.at("src/theirs").to_string_lossy(), "FETCH_HEAD"]);
 
     let o = w.cmd(&["work", "--host", "--name", "fixer", "one#1", "see to it"]).await;
-    assert!(o.status.success() && !err(&o).contains("git push"), "{o:?}");
+    let note = "one#1: a plain `git push` there goes to origin's branch fix. It's taken for the PR's";
+    assert!(o.status.success() && err(&o).contains(note), "{o:?}");
+    assert!(given(&w, &out(&o)).await.contains(&format!("\nsee to it\n\n{note}")));
     let tree = w.at("src/.agents").join(session(&out(&o))).join("one");
     assert_eq!(git(&tree, &["log", "-1", "--format=%s"]), "PR 1");
     assert!(w.ok(&["ls"]).await.contains(" one#1  "));
@@ -416,6 +467,23 @@ async fn a_pr_is_checked_out_and_a_push_goes_to_its_branch() {
         git(&one, &["fetch", "-q", "--prune", "origin"]);
         assert_eq!(w.ok(&["stop", session(&out(&o))]).await, "ended: stopped; workspace removed", "{pr}");
     }
+    // a branch that isn't the PR's may be the only one at its commit: so it's said which a push goes to. Two are too many,
+    // also if one is origin's default
+    git(&one, &["push", "-q", "origin", &format!("{}:refs/pull/5/head", git(&one, &["commit-tree", "-p", "main", "-m", "PR 5", "main^{tree}"]))]);
+    git(&w.at("src/remote"), &["update-ref", "refs/heads/stacked", "refs/pull/5/head"]);
+    let o = w.cmd(&["work", "--host", "--name", "stacker", "one#5"]).await;
+    assert!(err(&o).contains("one#5: a plain `git push` there goes to origin's branch stacked. "), "{o:?}");
+    w.ok(&["stop", "stacker"]).await;
+    git(&w.at("src/remote"), &["update-ref", "refs/pull/6/head", "main"]);
+    git(&w.at("src/remote"), &["update-ref", "refs/heads/beside", "main"]);
+    let o = w.cmd(&["work", "--host", "--name", "merged", "one#6"]).await;
+    assert!(err(&o).contains("one#6: 2 branches of origin are at its commit (beside, main), so a plain `git push` there goes nowhere"), "{o:?}");
+    let tree = w.at("src/.agents").join(session(&out(&o))).join("one");
+    git(&tree, &["commit", "-q", "--allow-empty", "-m", "more"]);
+    let push = Command::new("git").arg("-C").arg(&tree).args(["push", "-q"]).output().unwrap();
+    assert!(!push.status.success(), "{push:?}");
+    w.ok(&["stop", "--force", "merged"]).await;
+
     assert_eq!(git(&one, &["for-each-ref", "refs/remotes/pull", "refs/heads/agent"]), "", "nothing is left of them");
 
     let o = w.cmd(&["work", "--host", "one#9"]).await;
