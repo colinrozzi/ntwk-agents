@@ -14,10 +14,12 @@
 //   ticket by then): one that's done from before, and is being handed out again, ends nobody.
 // - An agent that's working goes on to the end of its turn: it makes its ticket done, and then says what it did.
 // - Only for agents of whoever this writes as: nobody else may stop or clean them.
-// - If ntwk-tickets fails, or says that it may be behind, nothing is done until it answers.
+// - If ntwk-tickets fails, or says that it may be behind, nothing is done until it answers. It's asked again every half
+//   minute, and `standing` says so meanwhile: its host is to tell someone.
 //
 // The fleet tells it when an agent's turn is over, which is when a ticket is done, mostly. So it asks for the tickets
-// then; and else every five minutes while there's an agent this could be for, as a person may make a ticket done too.
+// then; when it starts, to know that it can; and else every five minutes while there's an agent this could be for, as a
+// person may make a ticket done too.
 //
 // All it does, and why, is logged. What it has still to do is in the fleet and the tickets, so one that's started again
 // goes on where the last one was.
@@ -47,6 +49,16 @@ record run-output {
     truncated: bool,
 }
 
+// whether a controller can do its job
+record standing {
+    // the last time, it did all there was to do. Before the first time it isn't so, with no failures either
+    works: bool,
+    // how many times in a row it couldn't, half a minute apart
+    failures: u32,
+    // why, the last time
+    error: string,
+}
+
 imports {
     theater:simple/self {
         log: func(msg: string),
@@ -65,6 +77,7 @@ exports {
     // by the same; and whether the cleanup rule is on
     ntwk:agents/controller.setup: func(core: string, tickets: string, as-coordinator: bool, cleanup: bool) -> result<_, string>,
     ntwk:agents/controller.tick: func() -> result<_, string>,
+    ntwk:agents/controller.standing: func() -> standing,
 
     theater:simple/process-client.on-output: func(process-id: string, stream: string, data: list<u8>) -> result<_, string>,
     theater:simple/process-client.on-exit: func(process-id: string, status: process-status) -> result<_, string>,

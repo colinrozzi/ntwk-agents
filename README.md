@@ -153,9 +153,18 @@ ticket goes to done, the agent it was given to (`work --ticket`) is stopped, and
   And, once for each, which agents it leaves alone though their ticket seems done.
 - **Only agents started by whoever it signs as**: you, or with `--as coordinator` the coordinator, as nobody else may stop
   them. If you have both kinds, run both; each has a home of its own.
-- **When it looks:** when an agent's turn ends, which the fleet tells it; and every five minutes while there's an agent it may
+- **When it looks:** when it starts; when an agent's turn ends, which the fleet tells it; and every five minutes while there's an agent it may
   be for, as you can make a ticket done too. It asks the `ntwk-tickets` on its PATH, or `$NTWK_TICKETS`, and needs a node
-  that stays up with your tickets (`ntwk-tickets keep`, or a keeper's). If that fails or may be behind, it does nothing, and tries again.
+  that stays up with your tickets (`ntwk-tickets keep`, or a keeper's). If that fails or may be behind, it does nothing, and tries again
+  half a minute later.
+- **If it can't do its job, it says so.** From the first failure until it works again, `ntwk-agents ls` on its machine starts
+  with a line such as `controller: failing since 00:04: ntwk-tickets ls: spawn ... failed: No such file or directory`
+  (`controller-coordinator` for the coordinator's). `ls --json` has it as the last of its list, in an agent's
+  fields: `name` is `controller`, `status` and `activity` are `failing`, `note` is the error, `since` is in Unix time, and the others,
+  `id` too, are empty. After 10 failures in a row (`--give-up <failures>`) it exits 1: in about five minutes if each try fails at once,
+  and in about twelve if `ntwk-tickets` hangs, as a try may take 40 seconds. If its node doesn't start, or stops for good, it exits at once.
+  Systemd records the unit as failed, and starts it again.
+  The line stays meanwhile, and its time. It's `failing.json` in the controller's home: if you turn a failing one off for good, remove that.
 - **The first time it's started**, agents whose tickets are done by then are cleaned up too.
 
 As a systemd user unit, `~/.config/systemd/user/ntwk-agents-controller.service`, turned on with `systemctl --user enable --now
@@ -166,6 +175,7 @@ ntwk-agents-controller`, and off with `disable --now`, or for this rule alone wi
 ExecStart=%h/.local/bin/ntwk-agents controller
 # it has to find ntwk-tickets
 Environment=NTWK_TICKETS=%h/.local/bin/ntwk-tickets
+# it exits when it can't do its job
 Restart=on-failure
 
 [Install]
@@ -396,7 +406,8 @@ running what runner/manifest.toml lists (podman and systemctl too, whether or no
 home is, for its [kinds](#kinds) and [runner.toml](#containers), and then needs `filesystem` granted on a folder that has both that
 and the app's home in it (your home, as a rule), since a handler has one path. The app hands on less: to its node its store,
 to the runner what its manifest names, and to its core none. A controller is set up with `ntwk:agents/app.setup-as-controller`, in a home
-of its own, granted running ntwk-tickets, and no runner's programs. Each has to be granted the keys `ntwk-node-*` beside yours and the runner's: its node makes one
+of its own, granted running ntwk-tickets, and no runner's programs; its host is to ask `ntwk:agents/app.controller-standing`, and
+tell someone when it's failing, as this binary does (src/main.rs), for the app itself only logs it. Each has to be granted the keys `ntwk-node-*` beside yours and the runner's: its node makes one
 for itself (ntwk's docs/NODE-KEYS.md), and doesn't start without that. A host locks the app's home (`<home>/lock`),
 as this binary does, lists where the app syncs in `$NTWK_PEERS/agents`, and calls its
 `ntwk:agents/peers.add-peer` and `tick` (ntwk-syncer's `discover` does both).
@@ -447,11 +458,12 @@ runner/  the runner: reconciles the agents that name it with its tmux sessions, 
 controller/  the controller: what follows from an event, by rules
 app/     the root actor: the tree above, and restarts; it dies if it gives up on a child
 src/     the host: runtime.rs (the runtime and the root), lib.rs (App), main.rs (runner, terminal),
-         oneshot.rs (one command at a time), ticket.rs (`work --ticket`), migrate.rs (`migrate`)
+         oneshot.rs (one command at a time), ticket.rs (`work --ticket`), migrate.rs (`migrate`),
+         failing.rs (what a controller that can't do its job leaves for `ls`)
 tests/   agents.rs: a front end and a runner, with real tmux on a socket of the test's own;
          rules.rs: what counts, whoever wrote it, in any order; migrate.rs: moving from the old format;
          activity.rs: what agents say they're doing;
-         controller.rs: the cleanup rule, with the real ntwk-tickets;
+         controller.rs: the cleanup rule, with the real ntwk-tickets, and without it;
          commands.rs: the one-shot commands, as processes, against such a runner;
          containers.rs: agents in containers, with a stand-in for podman;
          restarts.rs: the root's restarts, and giving up

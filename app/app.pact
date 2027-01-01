@@ -36,6 +36,16 @@ variant runtime-error {
     internal(string),
 }
 
+// controller/controller.pact's: whether a controller can do its job
+record standing {
+    // the last time, it did all there was to do. Before the first time it isn't so, with no failures either
+    works: bool,
+    // how many times in a row it couldn't, half a minute apart
+    failures: u32,
+    // why, the last time
+    error: string,
+}
+
 imports {
     theater:simple/self {
         log: func(msg: string),
@@ -75,6 +85,8 @@ exports {
     ntwk:agents/app.setup-as-controller: func(home: string, sync: string, tickets: string, as-coordinator: bool, cleanup: bool, node-manifest: string) -> result<string, string>,
     // the core running now (a restart makes a new one)
     ntwk:agents/app.core: func() -> result<string, string>,
+    // for a controller: how it stands. Its host is to say where people look when it fails, as it only logs it
+    ntwk:agents/app.controller-standing: func() -> result<standing, string>,
 
     // passed to the core (and tick to the runner, or the controller)
     ntwk:agents/peers.add-peer: func(address: string) -> result<_, string>,

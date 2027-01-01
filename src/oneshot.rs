@@ -12,7 +12,7 @@ use std::time::Duration;
 use ntwk_agents::{Agent, App, Options, Start, UNLISTED};
 
 use crate::ticket::Tickets;
-use crate::{attach, describe, home, named, pick_runner, repos_and_base, spares, there, where_, USAGE};
+use crate::{attach, describe, failing, failing_controllers, home, named, pick_runner, repos_and_base, spares, there, where_, USAGE};
 
 pub const COMMANDS: [&str; 8] = ["runners", "ls", "start", "run", "work", "resume", "stop", "clean"];
 
@@ -315,9 +315,14 @@ async fn runners(app: &App, json: bool) -> Result<(), String> {
 }
 
 async fn ls(app: &App, json: bool) -> Result<(), String> {
-    let agents = app.agents().await?;
+    let mut agents = app.agents().await?;
+    let failing = failing_controllers();
     if json {
+        agents.extend(failing.into_iter().map(failing::as_agent));
         return print_json(&agents);
+    }
+    for f in &failing {
+        println!("{}", failing::describe(f));
     }
     for a in agents {
         println!("{}  {:<16} {:<11} {}  {}", &a.id[..12], a.name, a.run, where_(&a), describe(&a));

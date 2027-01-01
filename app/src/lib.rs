@@ -303,6 +303,14 @@ fn core() -> Value {
     answer(r, ValueType::String)
 }
 
+#[export(name = "ntwk:agents/app.controller-standing")]
+fn controller_standing() -> Value {
+    let id = if STATE.is_set() { get(|st| st.controller.clone()) } else { String::new() };
+    let r = if id.is_empty() { Err("no controller running".to_string()) } else { call(&id, "ntwk:agents/controller.standing", vec![]) };
+    let ok_type = r.as_ref().map_or(ValueType::Tuple(vec![]), |v| v.infer_type());
+    answer(r, ok_type)
+}
+
 fn to_core(f: &str, args: Vec<Value>) -> Result<Value, String> {
     if !STATE.is_set() {
         return Err("not set up".to_string());
