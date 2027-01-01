@@ -15,8 +15,3 @@ type = "rpc"
 type = "process"
 allowed_programs = ["{tickets}"]
 inherit_env = true
-
-# no files: left out, it would have its spawner's
-[[handler]]
-type = "filesystem"
-deny = true

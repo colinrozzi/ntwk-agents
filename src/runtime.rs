@@ -15,7 +15,7 @@
 //!
 //! and nothing in it reaches further than the root's grant below: the files under `home` (on a runner with
 //! kinds, under the folder that has both those and `home` in it, often yours: a grant has one path. The root reads
-//! none, its node gets only its store, the runner only the kinds, to read, and the others are denied any), your
+//! none, its node gets only its store, the runner only the kinds, to read, and its core is denied any), your
 //! key `ntwk-me`, its node's own `ntwk-node-*` (and on a runner its key `ntwk-runner`, and running tmux,
 //! test, git and rmdir, and ntwk-agents-podman if it may run agents in containers; on a controller, ntwk-tickets), listening on
 //! where it syncs (and connecting anywhere: peers), and spawning children of the packages built in

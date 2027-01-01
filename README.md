@@ -378,7 +378,7 @@ It's a folder with the root, `agents-app.wasm`; the packages that spawns by name
 `ntwk:agents/app.setup`, as before, refuses them. Neither has [kinds](#kinds): that takes `ntwk:agents/app.setup-runner`,
 which is told the folder they're in, and `filesystem` granted on a folder that has both that and the app's home in it (your
 home, as a rule), since a handler has one path. The app hands on less: to its node its store, to the runner the kinds, to read
-only, and to the others nothing. A controller is set up with `ntwk:agents/app.setup-as-controller`, in a home
+only, and to its core none. A controller is set up with `ntwk:agents/app.setup-as-controller`, in a home
 of its own, granted running ntwk-tickets, and no runner's programs. Each has to be granted the keys `ntwk-node-*` beside yours and the runner's: its node makes one
 for itself (ntwk's docs/NODE-KEYS.md), and doesn't start without that. A host locks the app's home (`<home>/lock`),
 as this binary does, lists where the app syncs in `$NTWK_PEERS/agents`, and calls its
