@@ -10,9 +10,7 @@
     nixpkgs.follows = "ntwk/nixpkgs";
 
     # The controller goes by it: only the tests use it, with the ntwk it has itself
-    # TODO(ntwk-tickets#13): back to github:colinrozzi/ntwk-tickets once that is merged. This is its commit, with which
-    # an agent can make its own ticket done
-    ntwk-tickets.url = "github:colinrozzi/ntwk-tickets/585c56fa97cf6a04832ce7ecf09cbbf26e8972a1";
+    ntwk-tickets.url = "github:colinrozzi/ntwk-tickets";
   };
 
   outputs = { nixpkgs, ntwk, ntwk-tickets, ... }:

@@ -97,17 +97,16 @@
         "ntwk": "ntwk_2"
       },
       "locked": {
-        "lastModified": 1798771616,
+        "lastModified": 1798772344,
         "narHash": "sha256-ybV7yzj6lZGsTHp2Qawd2gka+lEflfBSreiJhHu1YjM=",
         "owner": "colinrozzi",
         "repo": "ntwk-tickets",
-        "rev": "585c56fa97cf6a04832ce7ecf09cbbf26e8972a1",
+        "rev": "3f1b20af6fbcc3688e41a9979b22fa55f68c1550",
         "type": "github"
       },
       "original": {
         "owner": "colinrozzi",
         "repo": "ntwk-tickets",
-        "rev": "585c56fa97cf6a04832ce7ecf09cbbf26e8972a1",
         "type": "github"
       }
     },
