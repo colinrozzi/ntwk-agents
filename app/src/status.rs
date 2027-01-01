@@ -1,7 +1,7 @@
 //! What a runner's or a controller's app leaves in its home for `ntwk-agents runner status` and `controller status`
 //! (src/status.rs), in `<home>/status`:
 //!
-//! - `up`: written when it's up: its name, and its key as a runner (or "")
+//! - `up`: written when it's up: its name, its key as a runner (or ""), and where it syncs
 //! - `last`: what it did last, of a controller
 //! - `failing`: "yes" since it began to fail, "no" since it's over
 //! - `error`: what the last that went wrong was
@@ -77,8 +77,8 @@ impl Status {
         }
     }
 
-    pub fn up(&self, name: &str, key: &str) {
-        self.write("up", &format!("{name}\n{key}\n"));
+    pub fn up(&self, name: &str, key: &str, sync: &str) {
+        self.write("up", &format!("{name}\n{key}\n{sync}\n"));
     }
 
     pub fn did(&mut self, what: &str) {

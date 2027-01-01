@@ -308,7 +308,7 @@ fn set_up(state: State) -> Value {
         Ok(Value::String(get(|st| st.core.clone())))
     })();
     match &r {
-        Ok(_) => STATE.with(|st| st.status.up(&st.runner_name, &st.key)),
+        Ok(_) => STATE.with(|st| st.status.up(&st.runner_name, &st.key, &st.sync)),
         Err(e) => stands(Some(e)),
     }
     answer(r, ValueType::String)

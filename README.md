@@ -106,7 +106,8 @@ say whether this machine's runner or [controller](#the-controller) is up, since 
 while it's so, and `last error, over` after. A runner's has its agents that haven't ended, and a controller's what it did last.
 `--as coordinator` asks for that one's controller, and `--json` gives each field.
 
-- It exits 0 if it's up and nothing is wrong, and 1 if not, so a script or a monitor can ask.
+- It exits 0 if it's up and nothing is wrong, and 1 if not, so a script or a monitor can ask. A runner is asked for its agents, so one
+  that hangs is found out: `it doesn't answer`, and `"answers": false`. A controller can't be asked, and one that hangs looks up.
 - **Up** is that its home (`~/.local/share/ntwk-agents/runner`, or `controller`, or `$NTWK_AGENTS_HOME`) is locked, which a
   [keeper](https://github.com/colinrozzi/keeper) that runs it does too. So it makes no difference who keeps it up. The rest is in files there, in `status/`, and only about this machine.
 - An agent that couldn't start isn't an error of its runner's: `ls` has why it ended.

@@ -938,6 +938,19 @@ async fn a_runners_status_is_whether_its_up_its_agents_and_what_went_wrong() {
     let said = out(&o);
     assert!(o.status.success() && said.starts_with("box: up since ") && said.contains("\n  1 agent:\n") && said.contains(" attach -t ") && !said.contains("over"), "{line}: {o:?}");
 
+    // one that hangs doesn't answer, whoever else here does
+    std::fs::create_dir(w.at("keys-b")).unwrap();
+    std::fs::copy(w.at("keys/ntwk-me.key"), w.at("keys-b/ntwk-me.key")).unwrap();
+    let other = w.runner_as("b", "keys-b").await;
+    let signal = |s: &str| assert!(Command::new("kill").args([s, &r.0.id().to_string()]).status().unwrap().success());
+    signal("-STOP");
+    let (o, j) = (status(&[]).await, json().await);
+    signal("-CONT");
+    assert!(o.status.code() == Some(1) && out(&o).starts_with("box: up since ") && out(&o).contains("\n  it doesn't answer"), "{o:?}");
+    assert!(j["up"] == true && j["answers"] == false && j["agents"].is_null(), "{j}");
+    until("answering", &|s| s["answers"] == true).await;
+    drop(other);
+
     drop(r);
     let s = json().await;
     assert!(s["up"] == false && s["started"].is_u64() && s["agents"].is_null(), "{s}");

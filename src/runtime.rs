@@ -14,8 +14,8 @@
 //! ```
 //!
 //! and nothing in it reaches further than the root's grant below: the files under `home` (on a runner,
-//! under the folder that has both that and your home in it, often yours: a grant has one path. The root has only how it
-//! stands there, in `<home>/status`,
+//! under the folder that has both that and your home in it, often yours: a grant has one path. The root is granted all of
+//! that, and uses only `<home>/status`, where it says how it stands; it hands on less:
 //! its node gets only its store, the runner what its manifest names, and its core is denied any), your
 //! key `ntwk-me`, its node's own `ntwk-node-*` (and on a runner its key `ntwk-runner`, and running tmux,
 //! test, git, rmdir, podman and systemctl; on a controller, ntwk-tickets), listening on

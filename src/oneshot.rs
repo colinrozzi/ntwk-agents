@@ -191,17 +191,9 @@ pub async fn service(which: &str, args: &[&str]) -> ExitCode {
     };
     if st.up && !st.key.is_empty() {
         // what's known here is said all the same
-        st.agents = match tokio::time::timeout(args.timeout, agents_on(&st.key)).await {
-            Ok(Ok(agents)) => Some(agents),
-            Ok(Err(e)) => {
-                eprintln!("ntwk-agents: its agents aren't known: {e}");
-                None
-            }
-            Err(_) => {
-                eprintln!("ntwk-agents: its agents aren't known: timed out after {}s", args.timeout.as_secs());
-                None
-            }
-        };
+        let asked = tokio::time::timeout(args.timeout, agents_on(&st.key, &st.sync)).await.unwrap_or_else(|_| Err(format!("timed out after {}s", args.timeout.as_secs())));
+        st.answers = Some(asked.is_ok());
+        st.agents = asked.map_err(|e| eprintln!("ntwk-agents: its agents aren't known: {e}")).ok();
     }
     if args.json {
         if let Err(e) = print_json(&st) {
@@ -217,16 +209,23 @@ pub async fn service(which: &str, args: &[&str]) -> ExitCode {
             }
         }
     }
-    if st.up && !st.failing { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+    if st.is_well() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
-/// The agents of the runner with this key that haven't ended
-async fn agents_on(key: &str) -> Result<Vec<Agent>, String> {
-    let app = App::run_spare(Options::new(spares(), UNLISTED.to_string()), &spares()).await?;
-    match app.caught_up().await? {
-        Some(true) => Ok(app.agents().await?.into_iter().filter(|a| a.runner == key && a.status != "ended").collect()),
-        _ => Err("it doesn't answer".to_string()),
+/// The agents of the runner with this key that haven't ended, as it has them itself: only it is asked, where it syncs, as
+/// another one here may answer when it doesn't, or the other way round
+async fn agents_on(key: &str, sync: &str) -> Result<Vec<Agent>, String> {
+    let app = App::run_spare(Options { peers_dir: None, ..Options::new(spares(), UNLISTED.to_string()) }, &spares()).await?;
+    app.add_peer(sync).await?;
+    for _ in 0..10 {
+        match app.caught_up().await? {
+            Some(true) => return Ok(app.agents().await?.into_iter().filter(|a| a.runner == key && a.status != "ended").collect()),
+            Some(false) => break,
+            // not connected yet
+            None => {}
+        }
     }
+    Err("it doesn't answer".to_string())
 }
 
 async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<(), String> {

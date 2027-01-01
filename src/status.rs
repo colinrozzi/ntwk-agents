@@ -28,16 +28,20 @@ pub struct Status {
     pub last_at: Option<u64>,
     /// a runner's that haven't ended. None: a controller has none, and a runner that isn't up, or doesn't answer, can't say
     pub agents: Option<Vec<Agent>>,
-    /// a runner's key
+    /// whether a runner that's up does answer: one that hangs can't say so itself. None: it wasn't asked
+    pub answers: Option<bool>,
+    /// a runner's key, and where it syncs
     #[serde(skip)]
     pub key: String,
+    #[serde(skip)]
+    pub sync: String,
 }
 
 /// A file's text and its time
 fn read(path: PathBuf) -> Option<(String, u64)> {
     let at = std::fs::metadata(&path).and_then(|m| m.modified()).ok()?;
     let at = at.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
-    Some((String::from_utf8_lossy(&std::fs::read(&path).ok()?).trim().to_string(), at))
+    Some((String::from_utf8_lossy(&std::fs::read(&path).ok()?).trim_end().to_string(), at))
 }
 
 /// How the one with this home stands. `name`: what it's called if it never said
@@ -56,7 +60,9 @@ pub fn of(home: &Path, name: &str) -> Result<Status, String> {
         last_at: last.as_ref().map(|(_, at)| *at),
         last: last.map(|(x, _)| x).unwrap_or_default(),
         agents: None,
+        answers: None,
         key: line(1).unwrap_or_default(),
+        sync: line(2).unwrap_or_default(),
     };
     // it may not have got as far as its root
     if let Some(f) = failing::read(home) {
@@ -66,6 +72,11 @@ pub fn of(home: &Path, name: &str) -> Result<Status, String> {
 }
 
 impl Status {
+    /// It's up, and nothing is wrong that's known
+    pub fn is_well(&self) -> bool {
+        self.up && !self.failing && self.answers != Some(false)
+    }
+
     /// As it's printed, but for the agents
     pub fn describe(&self) -> String {
         let at = |t: Option<u64>| t.map(failing::when).unwrap_or_default();
@@ -76,6 +87,9 @@ impl Status {
             (false, Some(t)) => format!("not up (last started {})", failing::when(t)),
             (false, None) => "not up".to_string(),
         });
+        if self.answers == Some(false) {
+            d.push_str("\n  it doesn't answer, so its agents aren't known");
+        }
         if self.failing {
             d.push_str(&format!("\n  failing since {}: {}", at(self.error_at), self.error));
         }
@@ -112,7 +126,11 @@ mod tests {
         // one from before this, or that's starting
         lock.lock().unwrap();
         assert_eq!(of(&home, "nixos").unwrap().describe(), "nixos: up");
-        write("status/up", "box\nabcd\n", 100);
+        // a controller has no name and no key, and still each line is what it is
+        write("status/up", "\n\n127.0.0.1:1\n", 100);
+        let st = of(&home, "controller").unwrap();
+        assert_eq!((st.name.as_str(), st.key.as_str(), st.sync.as_str()), ("controller", "", "127.0.0.1:1"));
+        write("status/up", "box\nabcd\n127.0.0.1:1\n", 100);
         write("status/error", "no tmux", 150);
         write("status/failing", "yes", 200);
         let st = of(&home, "nixos").unwrap();

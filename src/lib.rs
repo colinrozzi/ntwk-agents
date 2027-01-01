@@ -223,6 +223,16 @@ fn lock(home: &Path) -> Result<Option<File>, String> {
     }
 }
 
+/// The same, but if another has it that's asked once more in a moment: it may only be someone who asks whether it's
+/// [`in_use`]
+async fn lock_soon(home: &Path) -> Result<Option<File>, String> {
+    if let Some(l) = lock(home)? {
+        return Ok(Some(l));
+    }
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    lock(home)
+}
+
 /// Whether an app is up in this home: ntwk-agents' own, or a keeper's, which takes the same lock. Nothing is made there.
 /// (It's asked by taking the lock for a moment, with others who ask)
 pub fn in_use(home: &Path) -> Result<bool, String> {
@@ -275,7 +285,7 @@ pub struct App {
 
 impl App {
     pub async fn run(opts: Options) -> Result<App, String> {
-        match lock(&opts.home)? {
+        match lock_soon(&opts.home).await? {
             Some(l) => App::run_locked(opts, l, true).await,
             None => Err(format!("{} is in use by another ntwk-agents", opts.home.display())),
         }
@@ -549,5 +559,28 @@ fn string(v: Option<&Value>) -> String {
     match v {
         Some(Value::String(x)) => x.clone(),
         _ => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_home_that_someone_asks_about_can_be_locked_all_the_same() {
+        let dir = tempfile::tempdir().unwrap();
+        drop(lock(dir.path()).unwrap().unwrap());
+        // one that asks, as in_use does, just as it's started
+        let asks = File::open(dir.path().join("lock")).unwrap();
+        asks.try_lock_shared().unwrap();
+        let (got, ()) = tokio::join!(lock_soon(dir.path()), async {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            drop(asks);
+        });
+        let got = got.unwrap().expect("it's free by then");
+        // and one that has it keeps it
+        assert!(in_use(dir.path()).unwrap() && lock_soon(dir.path()).await.unwrap().is_none());
+        drop(got);
+        assert!(!in_use(dir.path()).unwrap());
     }
 }

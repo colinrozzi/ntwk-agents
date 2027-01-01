@@ -61,9 +61,16 @@ struct State {
     done: BTreeSet<(String, String)>,
     /// agent -> what it was last published to be doing, which the core may not show yet
     told: BTreeMap<String, Doing>,
+    /// what of containers couldn't be removed, and why: a session's, or ("") those that no agent has. It's tried again
+    left: BTreeMap<String, String>,
+    /// ticks until then
+    again: u32,
     /// the first that went wrong in this tick
     fault: Option<String>,
 }
+
+/// How many ticks (of two seconds) until what couldn't be removed is tried again: that may take long, if podman hangs
+const AGAIN: u32 = 15;
 
 static STATE: StateCell<State> = StateCell::new();
 
@@ -577,18 +584,46 @@ fn reap(mine: &[&Value]) {
     if STATE.with(|st| st.kept.as_ref() == Some(&live)) {
         return;
     }
-    if let Err(e) = container::reap(&live) {
-        wrong(format!("containers may be left over: {}", e));
-    }
+    leave("", container::reap(&live));
     STATE.with_mut(|st| st.kept = Some(live));
+}
+
+/// Note whether containers were removed: a session's, or ("") those that no agent has
+fn leave(whose: &str, removed: Result<(), String>) {
+    let Err(e) = removed else {
+        STATE.with_mut(|st| st.left.remove(whose));
+        return;
+    };
+    let what = if whose.is_empty() { format!("containers may be left over: {}", e) } else { format!("{}'s container may be left over: {}", whose, e) };
+    STATE.with_mut(|st| {
+        st.left.insert(whose.to_string(), what.clone());
+        st.again = AGAIN;
+    });
+    wrong(what);
+}
+
+/// Try again to remove what couldn't be, one in a tick
+fn try_again() {
+    let Some(whose) = STATE.with(|st| st.left.keys().next().cloned()) else { return };
+    let now = STATE.with_mut(|st| {
+        st.again = st.again.saturating_sub(1);
+        st.again == 0
+    });
+    if !now {
+        return;
+    }
+    if whose.is_empty() {
+        // `reap` does it
+        STATE.with_mut(|st| st.kept = None);
+    } else {
+        leave(&whose, container::remove(&whose));
+    }
 }
 
 /// An agent's end, or a crash, leaves nothing running, and no container
 fn remove_container(a: &Value, session: &str) {
     if contained(a) {
-        if let Err(e) = container::remove(session) {
-            wrong(format!("{}'s container may be left over: {}", session, e));
-        }
+        leave(session, container::remove(session));
     }
 }
 
@@ -704,7 +739,10 @@ fn start(a: &Value, id: &str, session: &str, again: bool) {
             return end_in(ws, a, id, session, &format!("no such directory: {}", r));
         }
         cmd = match container::make(session, &dir, ws.as_ref(), &reads, cmd) {
-            Ok(c) => c,
+            Ok(c) => {
+                STATE.with_mut(|st| st.left.remove(session));
+                c
+            }
             Err(e) => {
                 let why = format!("couldn't make its container: {}", e);
                 // one that's to go on has crashed again, and waits
@@ -770,6 +808,7 @@ fn reconcile() -> Result<(), String> {
     }
     let (me, agents) = (STATE.with(|st| st.key.clone()), call("agents", vec![])?);
     let mine: Vec<&Value> = items(&agents).iter().filter(|a| text(field(a, "runner")) == me).collect();
+    try_again();
     reap(&mine);
     take_turns(&mine);
     STATE.with_mut(|st| st.made = false);
@@ -879,7 +918,7 @@ fn setup(core: String, name: String, socket: String, workspaces: String, home: S
         (vec!["-S".to_string(), own], others)
     };
     let socket = [socket[0].clone(), socket[1].clone()];
-    STATE.set(State { name: name.clone(), core, key: String::new(), socket, elsewhere, found: BTreeMap::new(), home: home.trim_end_matches('/').to_string(), kept: None, made: false, asks: BTreeSet::new(), asked: String::new(), unmade: BTreeMap::new(), workspaces, done: BTreeSet::new(), told: BTreeMap::new(), fault: None });
+    STATE.set(State { name: name.clone(), core, key: String::new(), socket, elsewhere, found: BTreeMap::new(), home: home.trim_end_matches('/').to_string(), kept: None, made: false, asks: BTreeSet::new(), asked: String::new(), unmade: BTreeMap::new(), workspaces, done: BTreeSet::new(), told: BTreeMap::new(), left: BTreeMap::new(), again: 0, fault: None });
     let r = call("announce", vec![s(&name)]).and_then(|k| match k {
         Value::String(k) => Ok(k),
         other => Err(format!("announce: {:?}", other)),
@@ -900,7 +939,8 @@ fn tick() -> Value {
     if let Err(e) = reconcile() {
         wrong(e);
     }
-    let fault = STATE.with_mut(|st| st.fault.take());
+    // what is left is wrong until it's gone, also in the ticks that don't try
+    let fault = STATE.with_mut(|st| st.fault.take().or_else(|| st.left.values().next().cloned()));
     // (it's logged already)
     let value = fault.map_or(Ok(Box::new(Value::Tuple(vec![]))), |e| Err(Box::new(Value::String(e))));
     Value::Result { ok_type: ValueType::Tuple(vec![]), err_type: ValueType::String, value }
