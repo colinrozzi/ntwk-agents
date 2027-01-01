@@ -159,13 +159,14 @@ impl Ticket {
     }
 
     /// An agent's first message: the ticket, what else it was given, and how to report back. With
-    /// `has_kind`, what its runner puts a brief before
+    /// `has_kind`, what its runner puts a brief before; and that says what's its to do, and when it's finished: a reviewer's
+    /// ticket isn't done once it has reviewed
     pub fn brief(&self, more: &str, has_kind: bool) -> String {
         let most = if has_kind { MOST_WITH_KIND } else { MOST };
         let name = self.name();
         // by its id: a name may have anything in it, and this is for a shell
         let project = self.project_id.get(..12).unwrap_or(&self.project_id);
-        let mut ticket = format!("# {}\n\nThis is ticket {name}, of the project {}. It's yours to do.\n", self.title, self.project);
+        let mut ticket = format!("# {}\n\nThis is ticket {name}, of the project {}.{}\n", self.title, self.project, if has_kind { "" } else { " It's yours to do." });
         if !self.body.trim().is_empty() {
             ticket += &format!("\n{}\n", self.body.trim());
         }
@@ -196,7 +197,11 @@ Begin the last message of each turn with how you stand, as others only see that:
 Found something else that needs doing? Leave it, and open a ticket for it, as part of this one:
 
     ntwk-tickets new --as runner --parent {name} {project} 'its title' 'what you found, and how to see it'
-
+"
+        );
+        if !has_kind {
+            rest += &format!(
+                "
 ## When it's finished
 
 Whether the work is finished is yours to judge, and you end by saying so. Once it is, and not while something of it is still yours to see to, make the ticket done:
@@ -205,7 +210,8 @@ Whether the work is finished is yours to judge, and you end by saying so. Once i
 
 Push and report before that: it's the last thing you do. Once it's done and your turn is over, you're stopped, and your workspace is removed (it's kept if something in it isn't committed or pushed). If you can't finish it, leave the ticket as it is, and say on it why. Leave its assignee alone.
 "
-        );
+            );
+        }
         let cut = format!("\n[It goes on: `ntwk-tickets show {name}` has all of it.]\n");
         if ticket.len() + rest.len() > most {
             let mut end = most.saturating_sub(rest.len() + cut.len()).min(ticket.len());
@@ -240,6 +246,11 @@ mod tests {
         assert!(!b.contains("example.com") && !b.contains("It goes on"), "{b}");
         let bare = ticket("", &[]).brief("", false);
         assert!(!bare.contains("## Comments") && !bare.contains("## And"), "{bare}");
+
+        // one of a kind has that from its brief: a reviewer's ticket isn't done when it is
+        let b = ticket("It's broken.", &[]).brief("Mind the tests.", true);
+        assert!(b.contains("ntwk-tickets comment --as runner") && b.contains("Mind the tests."), "{b}");
+        assert!(!b.contains(" done\n") && !b.contains("finished") && !b.contains("yours to do"), "{b}");
     }
 
     #[test]

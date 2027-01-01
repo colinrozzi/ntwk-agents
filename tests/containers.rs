@@ -105,7 +105,7 @@ fn home() -> &'static Path {
         std::env::set_var("HOME", &home);
         std::env::set_var("PODMAN_AT", home.join("podman"));
         std::env::set_var("ROOM", env!("CARGO_BIN_EXE_ntwk-agents-room"));
-        for unset in ["NTWK_KEYS", "NTWK_PEERS", "GH_TOKEN"] {
+        for unset in ["NTWK_KEYS", "NTWK_PEERS", "GH_TOKEN", "NTWK_AGENT_TOKEN"] {
             std::env::remove_var(unset);
         }
         dir
@@ -555,6 +555,11 @@ async fn a_kind_says_whether_it_is_in_a_container_unless_its_start_does() {
     let id = w.app.start_agent(&Start { no_container: true, ..of_kind("k-host") }).await.unwrap();
     let a = w.until_is(&id, "running").await;
     assert!(!a.container && a.reads.is_empty() && !container(&a).exists(), "{a:?}");
+
+    // one that says nothing of it is in one
+    std::fs::remove_file(kind.join("kind.toml")).unwrap();
+    let id = w.app.start_agent(&of_kind("k-silent")).await.unwrap();
+    assert!(w.until_is(&id, "running").await.container);
 }
 
 /// Each waits for the next: an agent can't keep the runner from the others
@@ -639,6 +644,70 @@ async fn what_containers_are_made_with_is_read_each_time_and_says_what_is_wrong(
     set(w.dir.path(), "");
     w.app.resume(&id).await.unwrap();
     w.until_is(&id, "running").await;
+}
+
+/// A repo in a folder that the runner looks for names in
+fn named_repo(w: &World, at: &str) -> PathBuf {
+    let repo = w.dir.path().canonicalize().unwrap().join(at);
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    repo
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let o = Command::new("git").args(["-c", "user.name=test", "-c", "user.email=test@example.com", "-C"]).arg(dir).args(args).output().unwrap();
+    assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+/// Between the start of its container and its own there may be a long wait, and what its repo's name leads to may change
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agent_that_waits_keeps_the_workspace_it_was_made_and_one_that_never_began_leaves_none() {
+    struct Room;
+    impl Drop for Room {
+        fn drop(&mut self) {
+            agents_use(home(), 1);
+        }
+    }
+    let w = World::new().await;
+    let repo = named_repo(&w, "src/thing");
+    let toml = w.dir.path().join(CONFIG).join("runner.toml");
+    let made_with = read(&toml);
+    std::fs::write(&toml, format!("repos = [\"~/src\"]\n{made_with}")).unwrap();
+    let on_thing = |name: &str| Start { dir: String::new(), repos: vec!["thing".into()], ..w.agent(name) };
+
+    let room = Room;
+    agents_use(home(), 17);
+    let id = w.app.start_agent(&on_thing("waits")).await.unwrap();
+    let never = w.app.start_agent(&on_thing("never")).await.unwrap();
+    let space = |name: &str, id: &str| repo.parent().unwrap().join(".agents").join(format!("{name}-{}", &id[..6]));
+    for s in [space("waits", &id), space("never", &never)] {
+        for _ in 0..300 {
+            // its session is there once its container is
+            let there = Command::new("tmux").arg("-S").arg(w.dir.path().join("tmux")).args(["has-session", "-t", &format!("={}", s.file_name().unwrap().to_str().unwrap())]).output().unwrap();
+            if there.status.success() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(s.join("thing/.git").exists(), "{}", s.display());
+    }
+    named_repo(&w, "other/thing");
+    std::fs::write(&toml, format!("repos = [\"~/other\"]\n{made_with}")).unwrap();
+    w.app.stop(&never).await.unwrap();
+    assert_eq!(w.until_is(&never, "ended").await.why, "stopped before it started");
+    assert!(!space("never", &never).exists(), "nobody was told of it, so it's gone");
+
+    drop(room);
+    let a = w.until_is(&id, "running").await;
+    assert_eq!(a.workspace, space("waits", &id).to_string_lossy());
+    w.app.stop(&id).await.unwrap();
+    w.until_is(&id, "ended").await;
+    w.app.clean(&id, false).await.unwrap();
+    w.until(&id, "cleaned", |a| a.clean == "done").await;
+    assert!(!space("waits", &id).exists() && !w.state(&a).exists());
+    assert_eq!(git(&repo, &["branch", "--list", "agent/*"]), "");
 }
 
 /// A few containers are asked each tick, in turn, and one is made: all come to it

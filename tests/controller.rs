@@ -158,7 +158,7 @@ impl World {
         std::fs::write(self.at(&format!("src/{name}.ticket")), &t).unwrap();
         std::fs::write(self.at(&format!("src/{name}.sh")), script).unwrap();
         let repo = self.at("src/one");
-        finish(self.agents("front", &[&["work", "--timeout", "300"][..], signs, &["--ticket", &t, name, repo.to_str().unwrap()]].concat())).await;
+        finish(self.agents("front", &[&["work", "--timeout", "300"][..], signs, &["--host", "--ticket", &t, "--name", name, repo.to_str().unwrap()]].concat())).await;
         (self.agent(name).await, t)
     }
 
@@ -294,7 +294,7 @@ async fn a_workspace_with_work_that_isnt_pushed_is_kept_and_its_ticket_says_so()
         let [(by, said)] = &said[..] else { panic!("{said:?}") };
         assert_eq!(*by, me);
         assert!(said.starts_with(&format!("The workspace of agent {} was kept, not cleaned: {why}.\n", a.session)), "{said}");
-        assert!(said.contains(&kept.workspace) && !said.contains("(/clean"), "{said}");
+        assert!(said.contains(&kept.workspace) && said.contains(&format!("`ntwk-agents stop {0}` removes it; if it isn't wanted, `ntwk-agents stop --force {0}`", a.session)), "{said}");
     }
     let text = w.until_logged(&log, &format!("cleanup: {} left alone: {} started it", theirs.session, &coordinator[..12])).await;
     assert!(!text.contains(&format!("stopping {}", theirs.session)), "{text}");
@@ -304,6 +304,8 @@ async fn a_workspace_with_work_that_isnt_pushed_is_kept_and_its_ticket_says_so()
     // the coordinator's does stop that one, and comments as it; and one that starts again doesn't say it twice
     let (_coordinators, _) = w.controller(&["--as", "coordinator"]);
     w.until("the coordinator's comment", async || Some(w.comments(&theirs_t).await).filter(|c| c.len() == 1 && c[0].0 == coordinator)).await;
+    let said = &w.comments(&theirs_t).await[0].1;
+    assert!(said.contains(&format!("`ntwk-agents stop --as coordinator {0}` removes it; if it isn't wanted, `ntwk-agents stop --as coordinator --force {0}`", theirs.session)), "{said}");
     drop(_coordinators);
     let (_again, log) = w.controller(&[]);
     for a in [&dirty, &unpushed] {

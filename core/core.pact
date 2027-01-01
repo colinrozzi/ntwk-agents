@@ -35,13 +35,16 @@ record agent {
     note: string,
     // silent: since when, in seconds of Unix time, else ""
     since: string,
-    // with a workspace: its repos (full paths, or from the runner's home, ~/; space between), and
+    // with a workspace: its targets (space between), each a repo (its name on the runner, or its path there: a full
+    // one, or from the home there, ~/), and @<base> or #<PR> after it, or neither; and for those with neither,
     // where its worktrees start
     repos: string,
     base: string,
     // once running: the workspace, and its branch
     workspace: string,
     branch: string,
+    // what there is to know of it: that a PR's has no branch to push to. Or ""
+    workspace-note: string,
     // what it's for: an id (a ticket's), or ""
     for: string,
     // its workspace's removal: "", asked, asked force, done, or kept: <why>
@@ -150,7 +153,7 @@ imports {
         clean: func(agent: string, force: bool) -> result<string, string>,
         announce: func(name: string) -> result<string, string>,
         briefed: func(agent: string, brief-id: string, brief: string, within: string, reads: list<string>, model: string) -> result<string, string>,
-        running: func(agent: string, session: string, workspace: string, branch: string, socket: string) -> result<string, string>,
+        running: func(agent: string, session: string, workspace: string, branch: string, note: string, socket: string) -> result<string, string>,
         activity: func(agent: string, activity: string, note: string, since: string) -> result<string, string>,
         ended: func(agent: string, why: string) -> result<string, string>,
         crashed: func(agent: string, why: string) -> result<string, string>,
@@ -198,7 +201,7 @@ exports {
     // for a runner (whose app holds the key ntwk-runner)
     ntwk:agents/core.announce: func(name: string) -> result<string, string>,
     ntwk:agents/core.briefed: func(agent: string, brief-id: string, brief: string, within: string, reads: list<string>, model: string) -> result<string, string>,
-    ntwk:agents/core.running: func(agent: string, session: string, workspace: string, branch: string, socket: string) -> result<string, string>,
+    ntwk:agents/core.running: func(agent: string, session: string, workspace: string, branch: string, note: string, socket: string) -> result<string, string>,
     ntwk:agents/core.activity: func(agent: string, activity: string, note: string, since: string) -> result<string, string>,
     ntwk:agents/core.ended: func(agent: string, why: string) -> result<string, string>,
     ntwk:agents/core.crashed: func(agent: string, why: string) -> result<string, string>,

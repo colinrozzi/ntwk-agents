@@ -1,5 +1,5 @@
 //! What an agent's events make of it: a fold over the ones that count, in order. Apart from the rest of
-//! the rules, and with nothing of the actor's, as `ntwk-agents migrate` checks what it moved with it.
+//! the rules, and with nothing of the actor's.
 
 use alloc::string::{String, ToString};
 
@@ -37,6 +37,8 @@ pub struct Agent {
     pub socket: String,
     pub workspace: String,
     pub branch: String,
+    /// what there is to know of it: that a PR's has no branch to push to
+    pub workspace_note: String,
     pub stop: bool,
     pub why: Option<String>,
     pub activity: String,
@@ -114,6 +116,7 @@ impl Agent {
                 self.session = own("session");
                 self.workspace = own("workspace");
                 self.branch = own("branch");
+                self.workspace_note = own("note");
                 self.socket = own("socket");
             }
             "activity" if self.why.is_none() => {

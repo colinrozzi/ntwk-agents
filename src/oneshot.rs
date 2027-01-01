@@ -1,4 +1,4 @@
-//! One-shot commands, for scripts and other agents: `ntwk-agents ls`, `start`, `stop`, ...
+//! One-shot commands, for you, scripts and other agents: `ntwk-agents ls`, `work`, `stop`, ...
 //!
 //! Each starts an app of its own, in a home no other process is using, unlisted and without its
 //! actors' logs; catches up with the cores on this machine; does the one thing; and waits until the
@@ -9,15 +9,13 @@ use std::cell::RefCell;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use ntwk_agents::{Agent, App, Options, Start, UNLISTED};
+use ntwk_agents::target::{At, Target};
+use ntwk_agents::{Agent, App, Options, Runner, Start, UNLISTED};
 
 use crate::ticket::Tickets;
-use crate::{attach, describe, failing, failing_controllers, home, named, pick_runner, repos_and_base, spares, there, where_, USAGE};
+use crate::{failing, failing_controllers, spares, there, USAGE};
 
-pub const COMMANDS: [&str; 8] = ["runners", "ls", "start", "run", "work", "resume", "stop", "clean"];
-
-/// Where `work` works, as the usage has it
-const REPOS: &str = "<repo>[,<repo>...][@<base>]";
+pub const COMMANDS: [&str; 5] = ["runners", "ls", "work", "resume", "stop"];
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -30,35 +28,44 @@ const POLL: Duration = Duration::from_millis(100);
 
 #[derive(Debug, PartialEq)]
 struct Args {
-    runner: Option<String>,
-    ticket: Option<String>,
     /// signed by the agent that coordinates the others for you, not by you
     as_coordinator: bool,
-    json: bool,
-    /// start it in a container, where it may read these too
-    container: bool,
-    reads: Vec<String>,
-    /// not in a container, though its kind may say so
-    no_container: bool,
-    /// its defaults and the start of its brief are from a folder of this name on the runner
-    kind: Option<String>,
-    model: Option<String>,
     timeout: Duration,
-    /// the command's arguments; for start, run and work the third on is the prompt or command
-    words: Vec<String>,
+    json: bool,
+    /// stop: remove its workspace though that loses work
+    force: bool,
+    /// stop, resume: the agent's name
+    name: Option<String>,
+    // the rest is work's
+    kind: Option<String>,
+    ticket: Option<String>,
+    runner: Option<String>,
+    /// folders it may read, in its container
+    reads: Vec<String>,
+    /// not in a container
+    host: bool,
+    model: Option<String>,
+    targets: Vec<String>,
+    prompt: String,
 }
 
-/// Options come before a prompt or command, which is taken as it is: `run x . cargo test --json`
-/// is cargo's --json. `--` ends them, for a prompt that starts with one
+/// Options and other words, in any order, until a `--`. Of work's words each is a target, but the last if it has a space
+/// in it: that's the prompt, and so is all after a `--`. So a prompt that wasn't quoted isn't taken for something
+/// else: its words are no repos
 fn parse(command: &str, args: &[&str]) -> Result<Args, String> {
-    let starts = matches!(command, "start" | "run" | "work");
-    let mut a = Args { runner: None, ticket: None, as_coordinator: false, json: false, container: false, reads: Vec::new(), no_container: false, kind: None, model: None, timeout: DEFAULT_TIMEOUT, words: Vec::new() };
-    let mut it = args.iter();
-    let mut options = true;
+    let work = command == "work";
+    let mut a = Args { as_coordinator: false, timeout: DEFAULT_TIMEOUT, json: false, force: false, name: None, kind: None, ticket: None, runner: None, reads: Vec::new(), host: false, model: None, targets: Vec::new(), prompt: String::new() };
+    let has_space = |x: &str| x.contains(char::is_whitespace);
+    let (before, after) = match args.iter().position(|x| *x == "--") {
+        Some(i) => (&args[..i], Some(args[i + 1..].join(" "))),
+        None => (args, None),
+    };
+    let mut words: Vec<&str> = Vec::new();
+    let mut it = before.iter();
     while let Some(&arg) = it.next() {
-        if !options || !arg.starts_with("--") {
-            a.words.push(arg.to_string());
-            options &= !(starts && a.words.len() > 2);
+        // (a prompt may begin with one)
+        if !arg.starts_with("--") || has_space(arg) {
+            words.push(arg);
             continue;
         }
         let mut value = || match it.next() {
@@ -67,15 +74,15 @@ fn parse(command: &str, args: &[&str]) -> Result<Args, String> {
             None => Err(format!("{arg} wants a value")),
         };
         match arg {
-            "--" => options = false,
             "--json" if matches!(command, "runners" | "ls") => a.json = true,
-            "--runner" if starts => a.runner = Some(value()?),
-            "--container" if starts => a.container = true,
-            "--no-container" if command == "work" => a.no_container = true,
-            "--kind" if command == "work" => a.kind = Some(value()?),
-            "--model" if matches!(command, "start" | "work") => a.model = Some(value()?),
-            "--read" if starts => a.reads.push(there(&value()?)?.to_string()),
-            "--ticket" if command == "work" => a.ticket = Some(value()?),
+            "--force" if command == "stop" => a.force = true,
+            "--kind" if work => a.kind = Some(value()?),
+            "--ticket" if work => a.ticket = Some(value()?),
+            "--name" if work => a.name = Some(value()?),
+            "--runner" if work => a.runner = Some(value()?),
+            "--read" if work => a.reads.push(there(&value()?)?.to_string()),
+            "--host" if work => a.host = true,
+            "--model" if work => a.model = Some(value()?),
             "--as" => match value()?.as_str() {
                 "coordinator" => a.as_coordinator = true,
                 who => return Err(format!("--as is coordinator, not {who}")),
@@ -87,50 +94,53 @@ fn parse(command: &str, args: &[&str]) -> Result<Args, String> {
             _ => return Err(format!("{command} has no option {arg}")),
         }
     }
-    let n = a.words.len();
-    if let Some(wrong) = wrong_words(command, &a.words) {
-        return Err(format!("{command}: {wrong}"));
+    if !work {
+        words.extend(after.as_deref().filter(|w| !w.is_empty()));
+        match (command, &words[..]) {
+            ("runners" | "ls", []) => {}
+            ("runners" | "ls", _) => return Err(format!("{command}: it takes no words, and not {}", words.join(" "))),
+            (_, []) => return Err(format!("{command}: no <name>")),
+            (_, [name]) => a.name = Some(name.to_string()),
+            (_, [_, rest @ ..]) => return Err(format!("{command}: only <name>, and not {}", rest.join(" "))),
+        }
+        return Ok(a);
     }
-    if a.no_container && a.container {
-        return Err("--container or --no-container, not both".to_string());
+    a.prompt = match after {
+        Some(p) => p,
+        None if words.last().is_some_and(|w| has_space(w)) => words.pop().unwrap_or_default().to_string(),
+        None => String::new(),
+    };
+    if words.is_empty() {
+        return Err("work: no <target>: a repo to work on".to_string());
     }
-    // a kind may have it in one
-    if !a.reads.is_empty() && !a.container && (a.kind.is_none() || a.no_container) {
-        return Err("--read is for an agent in a container (--container): elsewhere it can read what you can".to_string());
+    for w in &words {
+        if has_space(w) {
+            return Err(format!("work: {w:?} is no target, as it has a space in it, and no prompt, as there's more after it"));
+        }
+        Target::parse(w).map_err(|e| format!("work: {e}"))?;
     }
-    match command {
-        // with what each word was taken for: one too many before these makes the name the place
-        "work" => drop(repos_and_base(&a.words[1]).map_err(|e| format!("work: with the name {}, {REPOS} is {}: {e}", a.words[0], a.words[1]))?),
-        "start" | "run" => drop(there(&a.words[1]).map_err(|e| format!("{command}: with the name {}, <dir> is {}: {e}", a.words[0], a.words[1]))?),
-        _ => {}
-    }
-    // the runner splits a command on spaces, with no shell: say so rather than run something else
-    if command == "run" && n > 3 && a.words[2..].iter().any(|w| w.is_empty() || w.contains(char::is_whitespace)) {
-        return Err("run: a command is split on spaces, so an argument can't hold one: put it in a script".to_string());
+    a.targets = words.iter().map(|w| w.to_string()).collect();
+    if a.host && !a.reads.is_empty() {
+        return Err("--read is for an agent in a container, and not with --host: there it can read what you can".to_string());
     }
     Ok(a)
 }
 
-/// What's wrong with how many words a command was given, or which
-fn wrong_words(command: &str, words: &[String]) -> Option<String> {
-    let place = if command == "work" { REPOS } else { "<dir>" };
-    match (command, words) {
-        ("runners" | "ls", []) => None,
-        ("runners" | "ls", _) => Some(format!("it takes no words, and not {}", words.join(" "))),
-        (_, []) => Some("no <name>".to_string()),
-        ("start" | "run" | "work", [name]) => Some(format!("no {place} after the name {name}")),
-        ("run", [name, dir]) => Some(format!("no <command...> after {name} {dir}")),
-        ("start" | "run" | "work", _) | (_, [_]) => None,
-        ("clean", [_, force]) if force == "force" => None,
-        ("clean", [_, rest @ ..]) => Some(format!("after the name, only force, not {}", rest.join(" "))),
-        (_, [_, rest @ ..]) => Some(format!("only <name>, and not {}", rest.join(" "))),
+/// What an agent is called that wasn't named: by its kind and its ticket, or else what it works on
+fn name_for(kind: Option<&str>, ticket: Option<&str>, target: &str) -> String {
+    let ticket = ticket.map(|id| id.get(..6).unwrap_or(id));
+    match (kind, ticket) {
+        (Some(k), Some(t)) => format!("{k}-{t}"),
+        (Some(k), None) => k.to_string(),
+        (None, Some(t)) => format!("t-{t}"),
+        (None, None) => Target::parse(target).map_or(target, |t| t.name()).to_string(),
     }
 }
 
-/// How a command is used: its own lines of the usage
+/// How a command is used: its own line of the usage
 fn usage(command: &str) -> String {
     let own: Vec<String> = USAGE.lines().map(str::trim).filter(|l| l.split(' ').next() == Some(command)).map(|l| format!("  ntwk-agents {l}")).collect();
-    format!("usage:\n{}\noptions go before the name, in any order; `ntwk-agents help` lists them", own.join("\n"))
+    format!("usage:\n{}\n`ntwk-agents help` says more", own.join("\n"))
 }
 
 pub async fn main(command: &str, args: &[&str]) -> ExitCode {
@@ -166,15 +176,15 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<()
         None => None,
     };
     now("starting up".to_string());
-    let mut opts = Options::new(home("cli"), UNLISTED.to_string());
+    let mut opts = Options::new(spares(), UNLISTED.to_string());
     opts.as_coordinator = args.as_coordinator;
-    let app = App::run_spare(opts, false, &spares(), false).await?;
+    let app = App::run_spare(opts, &spares()).await?;
     if matches!(command, "runners" | "ls") {
         now("catching up with the others".to_string());
         match app.caught_up().await? {
             Some(true) => {}
             Some(false) => eprintln!("ntwk-agents: the others here didn't answer in time: there may be more than this"),
-            None => eprintln!("ntwk-agents: no runner or terminal is up here: this is what was known last"),
+            None => eprintln!("ntwk-agents: no runner is up here: this is what was known last"),
         }
         return if command == "ls" { ls(&app, args.json).await } else { runners(&app, args.json).await };
     }
@@ -186,99 +196,36 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<()
         tokio::time::sleep(POLL).await;
     }
 
-    let name = args.words[0].as_str();
-    match command {
-        "stop" => {
-            let a = match find(&app.agents().await?, name, |a| a.status != "ended")? {
-                Found::Fit(a) => a,
-                Found::Unfit(a) => {
-                    println!("{}", describe(&a));
-                    return Ok(());
-                }
-            };
-            now(format!("{} was asked to stop, and its runner hasn't said it has", a.name));
-            if a.status != "stopping" {
-                if let Err(e) = app.stop(&a.id).await {
-                    // it may have ended just now, which is what was wanted
-                    if !agent(&app, &a.id).await?.is_some_and(|a| a.status == "ended") {
-                        return Err(e);
-                    }
-                }
-            }
-            let a = until(&app, &a.id, |a| a.status == "ended").await?;
-            println!("{}", describe(&a));
-            Ok(())
-        }
-        "resume" => {
-            let a = match find(&app.agents().await?, name, |a| a.status == "crashed")? {
-                Found::Fit(a) => a,
-                Found::Unfit(a) => return Err(format!("{} hasn't crashed: {}", a.name, describe(&a))),
-            };
-            now(format!("{} was asked to go on, and its runner hasn't resumed it", a.name));
-            if !a.resume {
-                if let Err(e) = app.resume(&a.id).await {
-                    // its runner may have, just now
-                    if !agent(&app, &a.id).await?.is_some_and(|a| a.status == "running") {
-                        return Err(e);
-                    }
-                }
-            }
-            // running, or over again already
-            let before = a.crashes;
-            let a = until(&app, &a.id, |a| a.status != "crashed" || a.crashes > before).await?;
-            if a.status != "running" {
-                return Err(format!("{} {}", a.name, describe(&a)));
-            }
-            println!("{}", attach(&a));
-            Ok(())
-        }
-        "clean" => {
-            // what there is to remove: its workspace, or its container's folder
-            let empty = |a: &Agent| a.repos.is_empty() && !a.container;
-            let a = match find(&app.agents().await?, name, |a| a.status == "ended" && !empty(a) && a.clean != "done")? {
-                Found::Fit(a) => a,
-                Found::Unfit(a) if a.clean == "done" => {
-                    println!("workspace removed");
-                    return Ok(());
-                }
-                Found::Unfit(a) if empty(&a) => return Err(format!("{} has no workspace", a.name)),
-                Found::Unfit(a) => return Err(format!("{} is {}: stop it first", a.name, a.status)),
-            };
-            now(format!("{}'s runner was asked to remove its workspace, and hasn't answered", a.name));
-            app.clean(&a.id, args.words.len() == 2).await?;
-            // answered: not by what it said the last time it was asked
-            let before = a.cleans;
-            let a = until(&app, &a.id, |a| a.cleans > before && !a.clean.starts_with("asked")).await?;
-            if a.clean != "done" {
-                return Err(format!("{}'s workspace {}", a.name, a.clean));
-            }
-            println!("workspace removed");
-            Ok(())
-        }
+    match (command, args.name.as_deref()) {
+        ("stop", Some(name)) => stop(&app, name, args, now).await,
+        ("resume", Some(name)) => resume(&app, name, now).await,
         _ => {
             let runner = pick_runner(&app.runners().await?, args.runner.as_deref()).map_err(|e| format!("{e} (`ntwk-agents runners` lists them, --runner picks one)"))?;
-            let (place, prompt) = (args.words[1].as_str(), args.words[2..].join(" "));
-            let new = Start { name: name.into(), runner: runner.clone(), run: "claude-code".into(), prompt: prompt.clone(), container: args.container, reads: args.reads.clone(), no_container: args.no_container, kind: args.kind.clone().unwrap_or_default(), model: args.model.clone().unwrap_or_default(), ..Start::default() };
-            let id = match command {
-                "work" => {
-                    let (repos, base) = repos_and_base(place)?;
-                    let new = Start { repos, base: base.into(), ..new };
-                    match &ticket {
-                        Some(t) => {
-                            // all that could stop it from being handed over, before there's an agent
-                            t.run_by(app.writer())?;
-                            now("adding the runner to the ticket's project; no agent was asked for".to_string());
-                            if tickets.admit(t, &runner).await? {
-                                eprintln!("ntwk-agents: the runner's key is now a member of {}, to sign for its agents", t.project);
-                            }
-                            app.start_agent(&Start { r#for: t.id.clone(), prompt: t.brief(&prompt, args.kind.is_some()), ..new }).await?
-                        }
-                        None => app.start_agent(&new).await?,
-                    }
-                }
-                "run" => app.start_agent(&Start { run: "command".into(), dir: there(place)?.into(), ..new }).await?,
-                _ => app.start_agent(&Start { dir: there(place)?.into(), ..new }).await?,
+            let name = args.name.clone().unwrap_or_else(|| name_for(args.kind.as_deref(), ticket.as_ref().map(|t| t.id.as_str()), &args.targets[0]));
+            let mut new = Start {
+                name: name.clone(),
+                runner: runner.clone(),
+                run: "claude-code".into(),
+                repos: args.targets.clone(),
+                prompt: args.prompt.clone(),
+                // with a kind, that says, unless this does
+                container: !args.host && args.kind.is_none(),
+                no_container: args.host,
+                reads: args.reads.clone(),
+                kind: args.kind.clone().unwrap_or_default(),
+                model: args.model.clone().unwrap_or_default(),
+                ..Start::default()
             };
+            if let Some(t) = &ticket {
+                // all that could stop it from being handed over, before there's an agent
+                t.run_by(app.writer())?;
+                now("adding the runner to the ticket's project; no agent was asked for".to_string());
+                if tickets.admit(t, &runner).await? {
+                    eprintln!("ntwk-agents: the runner's key is now a member of {}, to sign for its agents", t.project);
+                }
+                (new.r#for, new.prompt) = (t.id.clone(), t.brief(&args.prompt, args.kind.is_some()));
+            }
+            let id = app.start_agent(&new).await?;
             now(format!("{name} was asked for, and its runner hasn't started it. It still may, and one in a container waits while there's no memory for it: `ntwk-agents stop {}` calls it off", &id[..12]));
             let a = until(&app, &id, |a| a.status == "running" || a.status == "ended").await?;
             match a.why.as_str() {
@@ -286,9 +233,16 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<()
                     return Err(format!("{name} is running, but without its kind, {}: its runner is from before there were any. `ntwk-agents stop {}` stops it", a.kind, &id[..12]));
                 }
                 _ if a.status == "running" => println!("{}", attach(&a)),
-                // a command that was over before this looked
+                // one that was over before this looked
                 "exited 0" => println!("{}", describe(&a)),
-                _ => return Err(format!("{name} {}", describe(&a))),
+                why => {
+                    // the likeliest way to ask for a repo there isn't
+                    let prompt = if why.contains(": no repo ") { ". (A prompt is one argument, in quotes, or goes after --)" } else { "" };
+                    return Err(format!("{name} {}{prompt}", describe(&a)));
+                }
+            }
+            if !a.workspace_note.is_empty() {
+                eprintln!("ntwk-agents: {}", a.workspace_note);
             }
             // only now, so a ticket never says an agent has it that didn't start
             let writes = ticket.map(|t| t.handing_over(&id, &runner, args.as_coordinator)).unwrap_or_default();
@@ -301,6 +255,64 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<()
             Ok(())
         }
     }
+}
+
+/// Stop an agent, if it hasn't ended, and have its runner remove what it keeps of it. Work that would be lost stays, and
+/// that's no failure: this can be asked again once it's pushed
+async fn stop(app: &App, name: &str, args: &Args, now: impl Fn(String)) -> Result<(), String> {
+    let mut a = to_stop(&app.agents().await?, name, args.force)?;
+    if a.status != "ended" {
+        now(format!("{} was asked to stop, and its runner hasn't said it has", a.name));
+        if a.status != "stopping" {
+            if let Err(e) = app.stop(&a.id).await {
+                // it may have ended just now, which is what was wanted
+                if !agent(app, &a.id).await?.is_some_and(|a| a.status == "ended") {
+                    return Err(e);
+                }
+            }
+        }
+        a = until(app, &a.id, |a| a.status == "ended").await?;
+    }
+    if has_kept(&a) {
+        now(format!("{} has ended ({}), and its runner was asked to remove its workspace, and hasn't answered", a.name, a.why));
+        // answered: not by what it said the last time it was asked
+        let before = a.cleans;
+        app.clean(&a.id, args.force).await?;
+        a = until(app, &a.id, |a| a.cleans > before && !a.clean.starts_with("asked")).await?;
+    }
+    println!("{}", describe(&a));
+    if a.clean.starts_with("kept: couldn't") {
+        return Err(format!("{}'s workspace wasn't removed", a.name));
+    }
+    if a.clean.starts_with("kept") {
+        let signed = if args.as_coordinator { " --as coordinator" } else { "" };
+        eprintln!("ntwk-agents: once that's pushed, `ntwk-agents stop{signed} {0}` removes it; `ntwk-agents stop{signed} --force {0}` does as it is", a.session);
+    }
+    Ok(())
+}
+
+async fn resume(app: &App, name: &str, now: impl Fn(String)) -> Result<(), String> {
+    let a = match find(&app.agents().await?, name, |a| a.status == "crashed")? {
+        Found::Fit(a) => a,
+        Found::Unfit(a) => return Err(format!("{} hasn't crashed: {}", a.name, describe(&a))),
+    };
+    now(format!("{} was asked to go on, and its runner hasn't resumed it", a.name));
+    if !a.resume {
+        if let Err(e) = app.resume(&a.id).await {
+            // its runner may have, just now
+            if !agent(app, &a.id).await?.is_some_and(|a| a.status == "running") {
+                return Err(e);
+            }
+        }
+    }
+    // running, or over again already
+    let before = a.crashes;
+    let a = until(app, &a.id, |a| a.status != "crashed" || a.crashes > before).await?;
+    if a.status != "running" {
+        return Err(format!("{} {}", a.name, describe(&a)));
+    }
+    println!("{}", attach(&a));
+    Ok(())
 }
 
 async fn runners(app: &App, json: bool) -> Result<(), String> {
@@ -335,6 +347,106 @@ fn print_json(v: &impl serde::Serialize) -> Result<(), String> {
     Ok(())
 }
 
+// ── what it says of an agent ────────────────────────────────────────────────
+
+fn attach(a: &Agent) -> String {
+    // where its runner said: tmux here may take another socket by itself
+    let socket = if a.socket.is_empty() { String::new() } else { format!("-S {} ", a.socket) };
+    format!("tmux {socket}attach -t {}", a.session)
+}
+
+pub fn now() -> u64 {
+    std::time::SystemTime::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs())
+}
+
+fn describe(a: &Agent) -> String {
+    let mut d = match a.status.as_str() {
+        "running" => {
+            let doing = match a.activity.as_str() {
+                "" => "running".to_string(),
+                // on something else, if it says so
+                "waiting" if a.note.starts_with("on ") => "waiting".to_string(),
+                "waiting" => "waiting for you".to_string(),
+                "silent" => format!("silent for {}m", (now().saturating_sub(a.since.unwrap_or(now()))) / 60),
+                doing => doing.to_string(),
+            };
+            let note = if a.note.is_empty() { String::new() } else { format!("; {}", a.note) };
+            let crashed = match a.crashes {
+                0 => String::new(),
+                n => format!("; crashed {n} time{}, last: {}", if n == 1 { "" } else { "s" }, a.crash),
+            };
+            format!("{doing}: {}{note}{crashed}", attach(a))
+        }
+        // its runner goes on with it by itself the first time
+        "crashed" if a.crashes == 1 || a.resume => format!("crashed: {}; resuming", a.crash),
+        "crashed" => format!("crashed {} times: {}; it waits for you to resume or stop it", a.crashes, a.crash),
+        "ended" => format!("ended: {}", a.why),
+        s => s.to_string(),
+    };
+    let place = if a.workspace.is_empty() { String::new() } else { format!("in {} on {}", a.workspace, a.branch) };
+    match a.clean.as_str() {
+        "" if place.is_empty() => {}
+        "" => d.push_str(&format!("; {place}")),
+        // (one that never began had none)
+        "done" if place.is_empty() => {}
+        "done" => d.push_str("; workspace removed"),
+        c if c.starts_with("asked") => d.push_str("; removing its workspace"),
+        c if place.is_empty() => d.push_str(&format!("; workspace {c}")),
+        // (a runner from before this said with it how to force it)
+        c => d.push_str(&format!("; workspace {}, {place}", c.split(" (/clean").next().unwrap_or(c))),
+    }
+    d
+}
+
+/// Where it works, and what for
+fn where_(a: &Agent) -> String {
+    let what_for = if a.r#for.is_empty() { String::new() } else { format!(" for {}", &a.r#for[..12]) };
+    let names = a.repos.iter().map(|r| match Target::parse(r) {
+        Ok(t) => {
+            let from = match t.at {
+                At::Base(b) => format!("@{b}"),
+                At::Pull(n) => format!("#{n}"),
+                At::Head if matches!(a.base.as_str(), "" | "HEAD") => String::new(),
+                At::Head => format!("@{}", a.base),
+            };
+            t.name().to_string() + &from
+        }
+        Err(_) => r.clone(),
+    });
+    let place = if a.repos.is_empty() { a.dir.clone() } else { names.collect::<Vec<_>>().join(",") };
+    let kind = match (a.kind.as_str(), a.brief.get(..12)) {
+        ("", _) => String::new(),
+        (kind, None) => format!(" as {kind}"),
+        (kind, Some(brief)) => format!(" as {kind} (brief {brief})"),
+    };
+    place + if a.container { " in a container" } else { "" } + &kind + &what_for
+}
+
+// ── which one is meant ──────────────────────────────────────────────────────
+
+/// The key of the runner of this name (or whose key starts so); with none asked for, the only one
+fn pick_runner(runners: &[Runner], name: Option<&str>) -> Result<String, String> {
+    let named: Vec<&Runner> = match name {
+        Some(n) if runners.iter().any(|r| r.name == n) => runners.iter().filter(|r| r.name == n).collect(),
+        Some(n) => runners.iter().filter(|r| !n.is_empty() && r.key.starts_with(n)).collect(),
+        None => runners.iter().collect(),
+    };
+    // a runner that was renamed is there under each name, with one key
+    let keys: std::collections::BTreeSet<&str> = named.iter().map(|r| r.key.as_str()).collect();
+    match (keys.len(), name) {
+        (1, _) => Ok(named[0].key.clone()),
+        (0, Some(n)) => Err(format!("no runner {n}")),
+        (0, None) => Err("no runner yet: start one with `ntwk-agents runner`".to_string()),
+        (_, Some(n)) => Err(format!("more than one runner {n}: name it by its key")),
+        (_, None) => Err("more than one runner".to_string()),
+    }
+}
+
+/// Whether a name is this agent's: its name, its session, or the start of an id it has or had
+fn named(a: &Agent, name: &str) -> bool {
+    a.name == name || (!name.is_empty() && a.session == name) || (name.len() >= 6 && (a.id.starts_with(name) || a.was.starts_with(name)))
+}
+
 async fn agent(app: &App, id: &str) -> Result<Option<Agent>, String> {
     Ok(app.agents().await?.into_iter().find(|a| a.id == id))
 }
@@ -358,7 +470,7 @@ enum Found {
 }
 
 /// The agent a command means: by name, session, or the start of its id. Names may repeat, so if
-/// more than one fits, this doesn't guess which to stop or clean
+/// more than one fits, this doesn't guess which to stop or resume
 fn find(agents: &[Agent], name: &str, fits: impl Fn(&Agent) -> bool) -> Result<Found, String> {
     let these: Vec<&Agent> = agents.iter().filter(|a| named(a, name)).collect();
     let fit: Vec<&Agent> = these.iter().copied().filter(|a| fits(a)).collect();
@@ -367,10 +479,31 @@ fn find(agents: &[Agent], name: &str, fits: impl Fn(&Agent) -> bool) -> Result<F
         ([], []) => Err(format!("no agent {name}")),
         // the likeliest to be meant: one that isn't over
         ([], _) => Ok(Found::Unfit((*these.iter().find(|a| a.status != "ended").unwrap_or(&these[0])).clone())),
-        _ => {
-            let ids: Vec<&str> = fit.iter().map(|a| &a.id[..12]).collect();
-            Err(format!("more than one agent {name}: name it by its id, one of {}", ids.join(", ")))
-        }
+        _ => Err(several(name, &fit)),
+    }
+}
+
+fn several(name: &str, these: &[&Agent]) -> String {
+    let ids: Vec<String> = these.iter().map(|a| format!("{} ({})", &a.id[..12], a.status)).collect();
+    format!("more than one agent {name}: name it by its id, one of {}", ids.join(", "))
+}
+
+/// Whether an ended agent's runner has something of it still: its workspace, or its container's folder
+fn has_kept(a: &Agent) -> bool {
+    (!a.repos.is_empty() || a.container) && a.clean != "done"
+}
+
+/// The agent to stop: the one of that name that hasn't ended; else the one that has something left to remove. To lose its
+/// work, it has to be the only one there ever was of that name: asked twice, a second `--force` would else take
+/// what was kept of another
+fn to_stop(agents: &[Agent], name: &str, force: bool) -> Result<Agent, String> {
+    let all: Vec<&Agent> = agents.iter().filter(|a| named(a, name)).collect();
+    if force && all.len() > 1 {
+        return Err(several(name, &all));
+    }
+    match find(agents, name, |a| a.status != "ended")? {
+        Found::Fit(a) => Ok(a),
+        Found::Unfit(_) => find(agents, name, has_kept).map(|(Found::Fit(a) | Found::Unfit(a))| a),
     }
 }
 
@@ -378,101 +511,111 @@ fn find(agents: &[Agent], name: &str, fits: impl Fn(&Agent) -> bool) -> Result<F
 mod tests {
     use super::*;
 
-    fn words(a: &Args) -> Vec<&str> {
-        a.words.iter().map(|w| w.as_str()).collect()
-    }
-
     #[test]
-    fn options_go_before_a_prompt_or_command_which_keeps_its_own() {
-        let a = parse("run", &["--runner", "r", "x", "--timeout", "5", "/w", "cargo", "test", "--json", "--timeout"]).unwrap();
-        assert_eq!((a.runner.as_deref(), a.timeout, a.json), (Some("r"), Duration::from_secs(5), false));
-        assert_eq!(words(&a), ["x", "/w", "cargo", "test", "--json", "--timeout"]);
-        assert_eq!(words(&parse("start", &["x", "/w", "--", "--runner is broken"]).unwrap()), ["x", "/w", "--runner is broken"]);
-        assert!(parse("ls", &["--json"]).unwrap().json);
-        let a = parse("start", &["--container", "--read", "/data", "--read", "~/x", "x", "/w", "see", "--read", "it"]).unwrap();
-        assert_eq!((a.container, a.reads.join(" ")), (true, "/data ~/x".to_string()));
-        assert_eq!(words(&a), ["x", "/w", "see", "--read", "it"]);
-        let a = parse("work", &["--ticket", "t-3f9a2c", "x", "~/r", "see", "--ticket"]).unwrap();
-        assert_eq!((a.ticket.as_deref(), words(&a)), (Some("t-3f9a2c"), vec!["x", "~/r", "see", "--ticket"]));
-        let a = parse("work", &["--kind", "reviewer", "--read", "/data", "--model", "opus", "x", "~/r", "review"]).unwrap();
-        assert_eq!((a.kind.as_deref(), a.model.as_deref(), a.reads.join(" "), a.container), (Some("reviewer"), Some("opus"), "/data".to_string(), false), "its kind may have it in a container");
-        for (command, args) in [("ls", vec![]), ("stop", vec!["x"]), ("clean", vec!["x", "force"]), ("work", vec!["x", "~/r", "see", "--as", "it is"])] {
-            let all = [vec!["--as", "coordinator"], args.clone()].concat();
-            let a = parse(command, &all).unwrap();
-            assert_eq!((a.as_coordinator, words(&a)), (true, args), "{command}");
-        }
-    }
-
-    #[test]
-    fn options_go_before_the_name_in_any_order() {
-        let options = [&["--container"][..], &["--read", "/data"], &["--ticket", "t-3f9a2c"], &["--runner", "r"], &["--timeout", "5"], &["--as", "coordinator"]];
-        // each order: the last of `left` put at each place of the orders of the others
-        fn orders<'a>(left: &[&'a [&'a str]]) -> Vec<Vec<&'a [&'a str]>> {
-            let Some((last, others)) = left.split_last() else { return vec![Vec::new()] };
-            orders(others).iter().flat_map(|o| (0..=o.len()).map(|at| { let mut o = o.clone(); o.insert(at, *last); o })).collect()
-        }
-        let all = orders(&options);
-        assert_eq!(all.len(), 720);
-        for o in all {
-            let args = [o.concat(), vec!["x", "~/r@main", "mind", "--read", "it"]].concat();
-            let a = parse("work", &args).unwrap_or_else(|e| panic!("{args:?}: {e}"));
-            assert_eq!((a.container, a.reads.join(" ").as_str(), a.ticket.as_deref(), a.runner.as_deref(), a.timeout, a.as_coordinator), (true, "/data", Some("t-3f9a2c"), Some("r"), Duration::from_secs(5), true), "{args:?}");
-            assert_eq!(words(&a), ["x", "~/r@main", "mind", "--read", "it"], "{args:?}");
-        }
-    }
-
-    #[test]
-    fn what_is_wrong_is_said() {
-        for (command, args, says) in [
-            ("work", vec!["--container", "--read", "/data", "--runner", "r"], "work: no <name>"),
-            ("work", vec!["--container", "--read", "/data", "x"], "work: no <repo>[,<repo>...][@<base>] after the name x"),
-            ("start", vec!["x"], "start: no <dir> after the name x"),
-            ("run", vec!["x", "/w"], "run: no <command...> after x /w"),
-            ("stop", vec![], "stop: no <name>"),
-            ("stop", vec!["x", "y", "z"], "stop: only <name>, and not y z"),
-            ("ls", vec!["x"], "ls: it takes no words, and not x"),
-            ("clean", vec!["x", "farce"], "clean: after the name, only force, not farce"),
-            // an option in the place of another's value: that one's is what's missing
-            ("work", vec!["--container", "--read", "--ticket", "t-3f9a2c", "x", "~/r"], "--read wants a value, not the option --ticket"),
-            ("work", vec!["--runner", "--timeout", "5", "x", "~/r"], "--runner wants a value, not the option --timeout"),
-            ("stop", vec!["x", "--timeout"], "--timeout wants a value"),
-            // two folders for one --read: the second is the name, so the name is the repo
-            ("work", vec!["--container", "--read", "/a", "/b", "--runner", "r", "x", "~/r"], "work: with the name /b, <repo>[,<repo>...][@<base>] is x: x is a relative path"),
-            ("start", vec!["x", "w"], "start: with the name x, <dir> is w: w is a relative path"),
+    fn of_works_words_the_last_is_the_prompt_if_it_has_a_space_in_it() {
+        for (args, targets, prompt) in [
+            (&["theater"][..], &["theater"][..], ""),
+            (&["theater", "fix the flake"], &["theater"], "fix the flake"),
+            (&["theater@main", "~/src/wisp#12", "fix it"], &["theater@main", "~/src/wisp#12"], "fix it"),
+            // not quoted: each is a target, and the runner has no such repo
+            (&["theater", "fix", "it"], &["theater", "fix", "it"], ""),
+            // after --, whatever it is
+            (&["theater", "--", "fix"], &["theater"], "fix"),
+            (&["theater", "--", "mind", "the", "--tests"], &["theater"], "mind the --tests"),
+            (&["theater", "--tests are slow"], &["theater"], "--tests are slow"),
+            (&["theater", "one\ntwo"], &["theater"], "one\ntwo"),
         ] {
-            let e = parse(command, &args).unwrap_err();
+            let a = parse("work", args).unwrap_or_else(|e| panic!("{args:?}: {e}"));
+            assert_eq!((a.targets, a.prompt.as_str()), (targets.iter().map(|t| t.to_string()).collect(), prompt), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn options_go_anywhere_before_the_end_of_them() {
+        let options = [&["--read", "/data"][..], &["--read", "~/x"], &["--ticket", "t-3f9a2c"], &["--name", "x"], &["--runner", "r"], &["--kind", "builder"], &["--model", "opus"], &["--timeout", "5"], &["--as", "coordinator"]];
+        for at in 0..=options.len() {
+            let args = [options[..at].concat(), vec!["~/r@main"], options[at..].concat(), vec!["mind --read it"]].concat();
+            let a = parse("work", &args).unwrap_or_else(|e| panic!("{args:?}: {e}"));
+            let want = Args { as_coordinator: true, timeout: Duration::from_secs(5), json: false, force: false, name: Some("x".into()), kind: Some("builder".into()), ticket: Some("t-3f9a2c".into()), runner: Some("r".into()), reads: vec!["/data".into(), "~/x".into()], host: false, model: Some("opus".into()), targets: vec!["~/r@main".into()], prompt: "mind --read it".into() };
+            assert_eq!(a, want, "{args:?}");
+        }
+        assert!(parse("work", &["--host", "r"]).unwrap().host);
+        assert!(parse("ls", &["--json"]).unwrap().json);
+        let a = parse("stop", &["x", "--force", "--as", "coordinator"]).unwrap();
+        assert_eq!((a.name.as_deref(), a.force, a.as_coordinator), (Some("x"), true, true));
+    }
+
+    #[test]
+    fn what_a_command_cannot_mean_is_refused_and_why_is_said() {
+        for (command, args, says) in [
+            ("work", &["--read", "/data", "--runner", "r"][..], "work: no <target>"),
+            ("work", &["fix it"], "work: no <target>"),
+            ("work", &["fix it", "theater"], "work: \"fix it\" is no target"),
+            ("work", &["theater", "fix it", "--", "now"], "work: \"fix it\" is no target"),
+            ("work", &[""], "work: \"\" is no repo's name"),
+            ("work", &["src/one"], "work: src/one is a relative path, and the runner"),
+            ("work", &["."], "work: . is a relative path"),
+            ("work", &["~"], "work: ~ doesn't end in a repo's name"),
+            ("work", &["~/a,~/b@main"], "work: ~/a,~/b@main has a comma in it"),
+            ("work", &["theater@"], "work: theater@: after the @"),
+            ("work", &["theater@-b"], "work: theater@-b: after the @"),
+            ("work", &["theater#x"], "work: theater#x: after the #"),
+            ("work", &["theater#0"], "work: theater#0: after the #"),
+            ("work", &["-h"], "work: \"-h\" is no repo's name"),
+            ("work", &["--read", "data", "r"], "data is a relative path"),
+            ("work", &["--host", "--read", "/data", "r"], "--read is for an agent in a container"),
+            ("work", &["--container", "r"], "work has no option --container"),
+            ("work", &["--force", "r"], "work has no option --force"),
+            // an option in the place of another's value: that one's is what's missing
+            ("work", &["--read", "--ticket", "t-3f9a2c", "r"], "--read wants a value, not the option --ticket"),
+            ("work", &["--as", "runner", "r"], "--as is coordinator, not runner"),
+            ("stop", &[], "stop: no <name>"),
+            ("stop", &["x", "y", "z"], "stop: only <name>, and not y z"),
+            ("stop", &["x", "--timeout"], "--timeout wants a value"),
+            ("stop", &["x", "--timeout", "0"], "--timeout is a number of seconds"),
+            ("stop", &["x", "--host"], "stop has no option --host"),
+            ("resume", &[], "resume: no <name>"),
+            ("ls", &["x"], "ls: it takes no words, and not x"),
+            ("ls", &["--runner", "r"], "ls has no option --runner"),
+        ] {
+            let e = parse(command, args).unwrap_err();
             assert!(e.starts_with(says), "{command} {args:?}: {e}");
         }
     }
 
     #[test]
-    fn what_a_command_cannot_mean_is_refused() {
-        for (command, args) in [
-            ("ls", vec!["x"]),
-            ("ls", vec!["--runner", "r"]),
-            ("start", vec!["x"]),
-            ("start", vec!["x", "/w", "--jsn", "hello"]),
-            ("run", vec!["x", "/w"]),
-            ("run", vec!["x", "/w", "sh", "-c", "echo hi"]),
-            ("start", vec!["--ticket", "t-3f9a2c", "x", "/w"]),
-            ("work", vec!["--ticket", "t-3f9a2c", "x"]),
-            ("stop", vec![]),
-            ("stop", vec!["x", "--timeout"]),
-            ("stop", vec!["x", "--timeout", "0"]),
-            ("clean", vec!["x", "farce"]),
-            ("start", vec!["--read", "/data", "x", "/w"]),
-            ("start", vec!["--container", "--read", "data", "x", "/w"]),
-            ("start", vec!["--kind", "builder", "x", "/w"]),
-            ("run", vec!["--model", "opus", "x", "/w", "true"]),
-            ("work", vec!["--container", "--no-container", "x", "~/r"]),
-            ("work", vec!["--kind", "builder", "--no-container", "--read", "/data", "x", "~/r"]),
-            ("stop", vec!["--container", "x"]),
-            ("resume", vec![]),
-            ("start", vec!["--as", "runner", "x", "/w"]),
-            ("stop", vec!["x", "--as"]),
-        ] {
-            assert!(parse(command, &args).is_err(), "{command} {args:?}");
+    fn an_agent_that_is_not_named_is_called_by_its_kind_and_ticket_or_its_repo() {
+        let t = Some("3f9a2c3f9a2c");
+        assert_eq!(name_for(Some("builder"), t, "theater"), "builder-3f9a2c");
+        assert_eq!(name_for(Some("builder"), None, "theater"), "builder");
+        assert_eq!(name_for(None, t, "theater"), "t-3f9a2c");
+        for target in ["theater", "theater@feature/x", "~/work/theater#12", "/src/theater/"] {
+            assert_eq!(name_for(None, None, target), "theater", "{target}");
         }
-        assert!(parse("run", &["x", "/w", "cargo test"]).is_ok(), "a whole command in one argument");
     }
+
+    #[test]
+    fn an_agent_to_stop_is_the_one_still_there_and_one_to_lose_work_is_the_only_one() {
+        let agent = |id: &str, status: &str, clean: &str| Agent { id: id.repeat(64), name: "x".into(), status: status.into(), clean: clean.into(), repos: vec!["r".into()], ..EMPTY };
+        let (live, kept, gone) = (agent("a", "running", ""), agent("b", "ended", "kept: why"), agent("c", "ended", "done"));
+        let id = |agents: &[&Agent], name: &str, force| to_stop(&agents.iter().map(|a| (*a).clone()).collect::<Vec<_>>(), name, force).map(|a| a.id[..1].to_string());
+        assert_eq!(id(&[&kept, &live, &gone], "x", false).unwrap(), "a");
+        assert_eq!(id(&[&gone, &kept], "x", false).unwrap(), "b");
+        assert_eq!(id(&[&gone], "x", false).unwrap(), "c");
+        assert!(id(&[&kept, &agent("d", "ended", "")], "x", false).unwrap_err().contains("more than one agent x"));
+        for others in [&live, &gone] {
+            let e = id(&[&kept, others], "x", true).unwrap_err();
+            assert!(e.contains("bbbbbbbbbbbb (ended)"), "{e}");
+            assert_eq!(id(&[&kept, others], "bbbbbb", true).unwrap(), "b");
+        }
+        assert_eq!(id(&[&kept], "x", true).unwrap(), "b");
+    }
+
+    const EMPTY: Agent = Agent {
+        id: String::new(), was: String::new(), name: String::new(), author: String::new(), runner: String::new(), run: String::new(), dir: String::new(),
+        prompt: String::new(), status: String::new(), session: String::new(), why: String::new(), activity: String::new(), note: String::new(), since: None,
+        repos: Vec::new(), base: String::new(), workspace: String::new(), branch: String::new(), workspace_note: String::new(), r#for: String::new(),
+        clean: String::new(), cleans: 0, container: false, reads: Vec::new(), model: String::new(), kind: String::new(), brief: String::new(),
+        socket: String::new(), crashes: 0, crash: String::new(), resume: false,
+    };
 }

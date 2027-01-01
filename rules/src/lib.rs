@@ -15,6 +15,8 @@
 extern crate alloc;
 
 mod agent;
+#[allow(dead_code)] // what it says is the runner's to go by
+mod target;
 
 use agent::{bare, is_hex, Agent, CONTAINER, HOST};
 use alloc::boxed::Box;
@@ -24,6 +26,7 @@ use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
+use target::{is_full, Target};
 use packr_guest::{export, import, pack_types, Value, ValueType};
 use theater_guest::StateCell;
 
@@ -427,6 +430,7 @@ fn agent_value(id: &str, a: &Agent) -> Value {
             ("base", s(&a.base)),
             ("workspace", s(&a.workspace)),
             ("branch", s(&a.branch)),
+            ("workspace-note", s(&a.workspace_note)),
             ("for", s(&a.what_for)),
             ("clean", s(a.clean())),
             ("cleans", Value::U32(a.clean_asked)),
@@ -596,12 +600,6 @@ fn runners() -> Value {
     list("runner", items)
 }
 
-/// Whether a path means the same whatever machine it's written on: a full one, or one from the
-/// runner's home
-fn is_full(path: &str) -> bool {
-    path.starts_with('/') || path == "~" || path.starts_with("~/")
-}
-
 /// The line for the folders an agent in a container may read, if any
 fn reads_line(reads: &[String]) -> Result<String, String> {
     if reads.is_empty() {
@@ -676,9 +674,7 @@ fn start(name: String, runner: String, run: String, dir: String, prompt: String,
             dir
         } else {
             for r in &repos {
-                if !is_full(r) || r.contains(char::is_whitespace) || r.len() > 1024 {
-                    return Err(format!("a repo is a full path, or one from the runner's home (~/), without spaces: {}", r));
-                }
+                Target::parse(r)?;
             }
             let base = if base.trim().is_empty() { "HEAD".to_string() } else { one_line("a base", &base)? };
             if base.contains(char::is_whitespace) || base.starts_with('-') {
@@ -741,11 +737,14 @@ fn briefed(agent: String, brief_id: String, brief: String, within: String, reads
 }
 
 #[export(name = "ntwk:agents/rules.running")]
-fn running(agent: String, session: String, workspace: String, branch: String, socket: String) -> Value {
+fn running(agent: String, session: String, workspace: String, branch: String, note: String, socket: String) -> Value {
     string((|| {
         let mut said = format!("session {}\n", one_line("a session", &session)?);
         if !workspace.is_empty() {
             said.push_str(&format!("workspace {}\nbranch {}\n", one_line("a workspace", &workspace)?, one_line("a branch", &branch)?));
+            if !note.is_empty() {
+                said.push_str(&format!("note {}\n", one_line("a note", &note)?));
+            }
         }
         if !socket.is_empty() {
             said.push_str(&format!("socket {}\n", one_line("a socket", &socket)?));

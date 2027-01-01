@@ -301,14 +301,16 @@ fn see_to(id: &str) -> Result<(), String> {
         Some(Todo::Tell) => {
             let kept = text(&a, "clean");
             let kept = kept.trim_start_matches("kept: ");
-            // without what its runner says to do about it: that's for the terminal
+            // (a runner from before this said with it how to force it)
             let kept = kept.split(" (/clean").next().unwrap_or(kept);
             let start = format!("The workspace of agent {} was kept, not cleaned", who);
             if ticket.says(&start) {
                 leave(&a, "its ticket says already that its workspace was kept".to_string());
             } else {
                 let (place, branch) = (text(&a, "workspace"), text(&a, "branch"));
-                let said = format!("{}: {}.\n\nIt's in {}, on {}. Once what's there is pushed, `ntwk-agents clean {}` removes it; if it isn't wanted, `ntwk-agents clean {} force`.\n\n(ntwk-agents' controller)", start, kept, place, branch, who, who);
+                // only whoever started it may stop it
+                let signed = if STATE.with(|st| st.as_coordinator) { " --as coordinator" } else { "" };
+                let said = format!("{}: {}.\n\nIt's in {}, on {}. Once what's there is pushed, `ntwk-agents stop{signed} {who}` removes it; if it isn't wanted, `ntwk-agents stop{signed} --force {who}`.\n\n(ntwk-agents' controller)", start, kept, place, branch);
                 let mut args = if STATE.with(|st| st.as_coordinator) { vec!["--as", "coordinator"] } else { Vec::new() };
                 args.extend([t.as_str(), &said]);
                 tickets("comment", &args)?;
