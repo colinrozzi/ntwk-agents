@@ -4,8 +4,16 @@
 //!
 //!   ntwk-agents-room <rustc> <args...>    cargo's RUSTC_WRAPPER: wait, then $NTWK_ROOM_THEN <rustc> <args...>
 //!   ntwk-agents-room -- <command...>      cargo's runner, for tests: wait, then run it
-//!   ntwk-agents-room --wait <words>       wait until there's room for an agent more, then exit; if it has
-//!                                         to wait, say the words first
+//!   ntwk-agents-room --agent <command...> the agent in a container: wait until there's room for one more, and say
+//!                                         so if it has to; then be its command, with its GitHub token
+//!   ntwk-agents-room --said               what the runner asks an agent's container (runner/src/container.rs): `up` on
+//!                                         a line once its command has begun, or an empty line; then what it says it's doing
+//!
+//! An agent says what it's doing in ~/.ntwk-activity. It may have made anything of that, so it's read here, in its
+//! container, and never by the runner: only a plain file, and no more of it than MAX_SAID.
+//!
+//! `NTWK_AGENT_TOKEN` is the file with the token. Only this reads it, as all that the runner reads is kept, in its
+//! chain. So it's in the environment of the agent's command, and not in what podman says of the container.
 //!
 //! `NTWK_ROOM_CGROUP` is the folder of the cgroup all agents are in, `NTWK_ROOM_STEPS` one they all
 //! write in, and `NTWK_ROOM_AGENT` the bytes one agent may have. Without them, or if they can't be read,
@@ -18,6 +26,7 @@
 //! No wait is for good, but for a new agent's: a step goes on when no other is running, or after PATIENCE.
 
 use std::fs::{File, OpenOptions};
+use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{exit, Command};
@@ -31,14 +40,30 @@ const POLL: Duration = Duration::from_millis(200);
 /// More steps at once than this aren't counted
 const MOST: usize = 512;
 
+/// What an agent that waits shows
+const NO_ROOM: &str = "waiting for memory: the agents here are using what there is. This one starts once there's room; stop one that's done, for that to be sooner";
+/// There once an agent's command has begun, in its home. What's before it starts removes it (runner/src/home.sh)
+const UP: &str = ".ntwk-up";
+/// What an agent says it's doing, there too: its hooks write it (runner/src/activity.rs)
+const ACTIVITY: &str = ".ntwk-activity";
+/// The most of that, in bytes
+const MAX_SAID: u64 = 2000;
+
 fn main() {
     let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     let room = Room::from_env();
     match args.first().map(String::as_str) {
-        Some("--wait") => {
+        Some("--agent") if args.len() > 1 => {
             if let Some(room) = room {
-                room.wait_for_an_agent(&args[1..].join(" "));
+                room.wait_for_an_agent(NO_ROOM);
             }
+            token();
+            let _ = std::fs::write(home().join(UP), "");
+            run(std::env::args_os().skip(2).collect())
+        }
+        Some("--said") => {
+            println!("{}", if home().join(UP).exists() { "up" } else { "" });
+            let _ = std::io::stdout().write_all(&said(&home().join(ACTIVITY)).unwrap_or_default());
         }
         // a test may use all an agent has, and sometimes does; a compiler or linker seldom a quarter
         Some("--") if args.len() > 1 => {
@@ -53,7 +78,7 @@ fn main() {
             run(then.into_iter().chain(std::env::args_os().skip(1)).collect())
         }
         _ => {
-            eprintln!("usage: ntwk-agents-room <rustc> <args...> | -- <command...> | --wait <words>");
+            eprintln!("usage: ntwk-agents-room <rustc> <args...> | -- <command...> | --agent <command...> | --said");
             exit(2);
         }
     }
@@ -64,6 +89,29 @@ fn run(command: Vec<std::ffi::OsString>) -> ! {
     let e = Command::new(&command[0]).args(&command[1..]).exec();
     eprintln!("ntwk-agents-room: {}: {e}", command[0].to_string_lossy());
     exit(127);
+}
+
+fn home() -> PathBuf {
+    std::env::var_os("HOME").unwrap_or_default().into()
+}
+
+/// The agent's GitHub token, if it has one, where gh looks for it, and git through gh
+fn token() {
+    let Some(file) = std::env::var_os("NTWK_AGENT_TOKEN") else { return };
+    match std::fs::read_to_string(&file) {
+        Ok(t) => std::env::set_var("GH_TOKEN", t.trim()),
+        Err(e) => eprintln!("ntwk-agents-room: no GitHub token: {}: {e}", file.to_string_lossy()),
+    }
+}
+
+/// The start of a plain file. Not of what a link leads to, nor of a pipe, which would have this wait
+fn said(at: &Path) -> Option<Vec<u8>> {
+    if !std::fs::symlink_metadata(at).ok()?.is_file() {
+        return None;
+    }
+    let mut start = Vec::new();
+    File::open(at).ok()?.take(MAX_SAID).read_to_end(&mut start).ok()?;
+    Some(start)
 }
 
 struct Room {
@@ -152,7 +200,7 @@ impl Room {
             if running == 0 || self.left()? >= soon.saturating_add(need) || begun.elapsed() >= PATIENCE {
                 let f = free?;
                 f.set_len(0).ok()?;
-                std::io::Write::write_all(&mut &f, need.to_string().as_bytes()).ok()?;
+                (&f).write_all(need.to_string().as_bytes()).ok()?;
                 keep(&f);
                 return Some(f);
             }
