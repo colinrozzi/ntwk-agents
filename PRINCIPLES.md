@@ -291,3 +291,10 @@ new kind of event and a new version of them, on every node. A file can also be w
 controller's machine shows it. If controllers come to run where nobody runs `ls`, it belongs in the fleet.
 
 *Decided in building, ticket t-7acc8afae206.*
+
+The same for a runner, and for whoever asks: `ntwk-agents runner status` and `controller status` say if it's up, since when, and the last
+thing that went wrong. Up is the lock on its home, which a keeper takes too, and not what a process said of itself: that would
+still say so after it was killed. What else there is, the app's root writes in its home, as it's the same whether ntwk-agents or a keeper
+runs it. There's no `stop`: a service is stopped by what keeps it up, or that would start it again. (Colin, 2027-01-01, ticket
+t-cba1b0ad1f74, asked for `runner start`, and the coordinator scoped the rest there; how it's known: that ticket's plan, and
+decided in building.)

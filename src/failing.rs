@@ -54,15 +54,19 @@ pub fn as_agent(f: Failing) -> Agent {
     Agent { name: f.controller, status: "failing".into(), activity: "failing".into(), note: f.error, since: Some(f.since), ..Agent::default() }
 }
 
-/// As `ls` has it. The time is this machine's, with the day if that isn't today
+/// As `ls` has it
 pub fn describe(f: &Failing) -> String {
+    format!("{}: failing since {}: {}", f.controller, when(f.since), f.error)
+}
+
+/// A time (in seconds of Unix time), as this machine's, with the day if that isn't today
+pub fn when(at: u64) -> String {
     use chrono::{Local, TimeZone};
-    let since = match Local.timestamp_opt(f.since as i64, 0).single() {
+    match Local.timestamp_opt(at as i64, 0).single() {
         Some(t) if t.date_naive() == Local::now().date_naive() => t.format("%H:%M").to_string(),
         Some(t) => t.format("%Y-%m-%d %H:%M").to_string(),
-        None => f.since.to_string(),
-    };
-    format!("{}: failing since {since}: {}", f.controller, f.error)
+        None => at.to_string(),
+    }
 }
 
 #[cfg(test)]

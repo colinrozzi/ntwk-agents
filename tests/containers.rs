@@ -61,7 +61,8 @@ case $cmd in
     done
     wait $child ;;
   container) [ -e "$at/${!#}" ] && echo true ;;
-  ps) for f in "$at"/*; do case ${f##*/} in *.*) ;; *) grep -qx "${3#*runner=}" "$f" && basename "$f" ;; esac; done; : ;;
+  ps) [ ! -e "$at/../broken-${3#*runner=}" ] || { echo "Error: it broke" >&2; exit 125; }
+    for f in "$at"/*; do case ${f##*/} in *.*) ;; *) grep -qx "${3#*runner=}" "$f" && basename "$f" ;; esac; done; : ;;
   rm) for n; do case $n in ntwk-*) rm -f "$at/$n" ;; esac; done ;;
   unshare) unshare -r "$@" ;;
   *) echo "podman $cmd?" >&2; exit 1 ;;
@@ -708,6 +709,24 @@ async fn an_agent_that_waits_keeps_the_workspace_it_was_made_and_one_that_never_
     w.until(&id, "cleaned", |a| a.clean == "done").await;
     assert!(!space("waits", &id).exists() && !w.state(&a).exists());
     assert_eq!(git(&repo, &["branch", "--list", "agent/*"]), "");
+}
+
+/// What goes wrong that's the runner's, and no agent's end, is where `ntwk-agents runner status` finds it
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_goes_wrong_in_a_runner_is_in_its_status() {
+    let w = World::new().await;
+    let status = |f: &str| w.dir.path().join("runner/status").join(f);
+    assert_eq!(read(status("up")), format!("test\n{}\n", w.key));
+    assert!(!status("failing").exists());
+    let broken = home().join(format!("broken-{}", w.key));
+    std::fs::write(&broken, "").unwrap();
+    let id = w.app.start_agent(&w.agent("fine")).await.unwrap();
+    w.until_is(&id, "running").await;
+    // it's asked once, and the next time all is well
+    until_says(status("failing"), "no").await;
+    let error = read(status("error"));
+    assert!(error.contains("containers may be left over") && error.contains("it broke"), "{error}");
+    std::fs::remove_file(broken).unwrap();
 }
 
 /// A few containers are asked each tick, in turn, and one is made: all come to it

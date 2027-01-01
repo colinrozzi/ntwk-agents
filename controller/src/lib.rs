@@ -49,6 +49,8 @@ struct State {
     /// how many times in a row it couldn't, and why the last time
     failures: u32,
     error: String,
+    /// what it last did
+    last: String,
     /// ticks until it's tried again
     pause: u32,
     /// the first that went wrong with the agents of this queue
@@ -272,6 +274,12 @@ fn over() -> Result<bool, String> {
     })
 }
 
+/// It did something: that's logged, and in its status
+fn did(what: String) {
+    log(what.clone());
+    STATE.with_mut(|st| st.last = what);
+}
+
 /// Do what's next for an agent, if its ticket is done for it
 fn see_to(id: &str) -> Result<(), String> {
     let find = || Ok::<_, String>(items(&call("agents", vec![])?).iter().find(|a| text(a, "id") == id).cloned());
@@ -292,11 +300,11 @@ fn see_to(id: &str) -> Result<(), String> {
     match todo(&a) {
         Some(Todo::Stop) => {
             call("stop", vec![s(id)])?;
-            log(format!("cleanup: stopping {}: {}", who, why));
+            did(format!("cleanup: stopping {}: {}", who, why));
         }
         Some(Todo::Clean) => {
             call("clean", vec![s(id), Value::Bool(false)])?;
-            log(format!("cleanup: cleaning {}'s workspace, unless that loses work: {}", who, why));
+            did(format!("cleanup: cleaning {}'s workspace, unless that loses work: {}", who, why));
         }
         Some(Todo::Tell) => {
             let kept = text(&a, "clean");
@@ -314,7 +322,7 @@ fn see_to(id: &str) -> Result<(), String> {
                 let mut args = if STATE.with(|st| st.as_coordinator) { vec!["--as", "coordinator"] } else { Vec::new() };
                 args.extend([t.as_str(), &said]);
                 tickets("comment", &args)?;
-                log(format!("cleanup: said on {} that {}'s workspace was kept: {}", t, who, kept));
+                did(format!("cleanup: said on {} that {}'s workspace was kept: {}", t, who, kept));
             }
             STATE.with_mut(|st| st.told.insert(id.to_string()));
         }
@@ -367,13 +375,14 @@ fn tick() -> Value {
 
 #[export(name = "ntwk:agents/controller.standing")]
 fn standing() -> Value {
-    let (works, failures, error) = if STATE.is_set() { STATE.with(|st| (st.works, st.failures, st.error.clone())) } else { Default::default() };
+    let (works, failures, error, last) = if STATE.is_set() { STATE.with(|st| (st.works, st.failures, st.error.clone(), st.last.clone())) } else { Default::default() };
     Value::Record {
         type_name: "standing".to_string(),
         fields: vec![
             ("works".to_string(), Value::Bool(works)),
             ("failures".to_string(), Value::U32(failures)),
             ("error".to_string(), Value::String(error)),
+            ("last".to_string(), Value::String(last)),
         ],
     }
 }

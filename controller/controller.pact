@@ -57,6 +57,8 @@ record standing {
     failures: u32,
     // why, the last time
     error: string,
+    // what it last did, or ""
+    last: string,
 }
 
 imports {

@@ -13,7 +13,7 @@ use ntwk_agents::target::{At, Target};
 use ntwk_agents::{Agent, App, Options, Runner, Start, UNLISTED};
 
 use crate::ticket::Tickets;
-use crate::{failing, failing_controllers, spares, there, USAGE};
+use crate::{failing, failing_controllers, home, spares, status, there, CONTROLLERS, USAGE};
 
 pub const COMMANDS: [&str; 5] = ["runners", "ls", "work", "resume", "stop"];
 
@@ -74,7 +74,7 @@ fn parse(command: &str, args: &[&str]) -> Result<Args, String> {
             None => Err(format!("{arg} wants a value")),
         };
         match arg {
-            "--json" if matches!(command, "runners" | "ls") => a.json = true,
+            "--json" if matches!(command, "runners" | "ls" | "runner status" | "controller status") => a.json = true,
             "--force" if command == "stop" => a.force = true,
             "--kind" if work => a.kind = Some(value()?),
             "--ticket" if work => a.ticket = Some(value()?),
@@ -83,7 +83,7 @@ fn parse(command: &str, args: &[&str]) -> Result<Args, String> {
             "--read" if work => a.reads.push(there(&value()?)?.to_string()),
             "--host" if work => a.host = true,
             "--model" if work => a.model = Some(value()?),
-            "--as" => match value()?.as_str() {
+            "--as" if command != "runner status" => match value()?.as_str() {
                 "coordinator" => a.as_coordinator = true,
                 who => return Err(format!("--as is coordinator, not {who}")),
             },
@@ -97,8 +97,8 @@ fn parse(command: &str, args: &[&str]) -> Result<Args, String> {
     if !work {
         words.extend(after.as_deref().filter(|w| !w.is_empty()));
         match (command, &words[..]) {
-            ("runners" | "ls", []) => {}
-            ("runners" | "ls", _) => return Err(format!("{command}: it takes no words, and not {}", words.join(" "))),
+            ("runners" | "ls" | "runner status" | "controller status", []) => {}
+            ("runners" | "ls" | "runner status" | "controller status", _) => return Err(format!("{command}: it takes no words, and not {}", words.join(" "))),
             (_, []) => return Err(format!("{command}: no <name>")),
             (_, [name]) => a.name = Some(name.to_string()),
             (_, [_, rest @ ..]) => return Err(format!("{command}: only <name>, and not {}", rest.join(" "))),
@@ -165,6 +165,70 @@ pub async fn main(command: &str, args: &[&str]) -> ExitCode {
     }
 }
 
+/// `runner status` and `controller status`; `start` is main.rs's. Exits 0 if it's up, and nothing is wrong
+pub async fn service(which: &str, args: &[&str]) -> ExitCode {
+    let misused = |e: String| {
+        eprintln!("ntwk-agents: {e}\n{}", usage(which));
+        ExitCode::from(MISUSED)
+    };
+    let ["status", rest @ ..] = args else {
+        return misused(match args {
+            ["stop", ..] => format!("{which}: there's no stop: it's stopped by what keeps it up (systemd, or a keeper), or with ctrl-c"),
+            _ => format!("{which}: start or status"),
+        });
+    };
+    let args = match parse(&format!("{which} status"), rest) {
+        Ok(a) => a,
+        Err(e) => return misused(e),
+    };
+    let name = if which == "runner" { which } else { CONTROLLERS[args.as_coordinator as usize] };
+    let mut st = match status::of(&home(name), name) {
+        Ok(st) => st,
+        Err(e) => {
+            eprintln!("ntwk-agents: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if st.up && !st.key.is_empty() {
+        // what's known here is said all the same
+        st.agents = match tokio::time::timeout(args.timeout, agents_on(&st.key)).await {
+            Ok(Ok(agents)) => Some(agents),
+            Ok(Err(e)) => {
+                eprintln!("ntwk-agents: its agents aren't known: {e}");
+                None
+            }
+            Err(_) => {
+                eprintln!("ntwk-agents: its agents aren't known: timed out after {}s", args.timeout.as_secs());
+                None
+            }
+        };
+    }
+    if args.json {
+        if let Err(e) = print_json(&st) {
+            eprintln!("ntwk-agents: {e}");
+            return ExitCode::FAILURE;
+        }
+    } else {
+        println!("{}", st.describe());
+        if let Some(agents) = &st.agents {
+            println!("  {} agent{}{}", agents.len(), if agents.len() == 1 { "" } else { "s" }, if agents.is_empty() { "" } else { ":" });
+            for a in agents {
+                println!("  {}", row(a));
+            }
+        }
+    }
+    if st.up && !st.failing { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+/// The agents of the runner with this key that haven't ended
+async fn agents_on(key: &str) -> Result<Vec<Agent>, String> {
+    let app = App::run_spare(Options::new(spares(), UNLISTED.to_string()), &spares()).await?;
+    match app.caught_up().await? {
+        Some(true) => Ok(app.agents().await?.into_iter().filter(|a| a.runner == key && a.status != "ended").collect()),
+        _ => Err("it doesn't answer".to_string()),
+    }
+}
+
 async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<(), String> {
     let now = |what: String| *waiting.borrow_mut() = what;
     let tickets = Tickets::new(args.timeout, args.as_coordinator);
@@ -191,7 +255,7 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<()
 
     // nothing is written until someone is there to take it: else it would wait in this home, and
     // happen whenever a later command took that up
-    now("no runner is up here (`ntwk-agents runner`), so nothing was asked for".to_string());
+    now("no runner is up here (`ntwk-agents runner start`), so nothing was asked for".to_string());
     while app.caught_up().await?.is_none() {
         tokio::time::sleep(POLL).await;
     }
@@ -326,6 +390,11 @@ async fn runners(app: &App, json: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// An agent, as `ls` has it
+fn row(a: &Agent) -> String {
+    format!("{}  {:<16} {:<11} {}  {}", &a.id[..12], a.name, a.run, where_(a), describe(a))
+}
+
 async fn ls(app: &App, json: bool) -> Result<(), String> {
     let mut agents = app.agents().await?;
     let failing = failing_controllers();
@@ -337,7 +406,7 @@ async fn ls(app: &App, json: bool) -> Result<(), String> {
         println!("{}", failing::describe(f));
     }
     for a in agents {
-        println!("{}  {:<16} {:<11} {}  {}", &a.id[..12], a.name, a.run, where_(&a), describe(&a));
+        println!("{}", row(&a));
     }
     Ok(())
 }
@@ -436,7 +505,7 @@ fn pick_runner(runners: &[Runner], name: Option<&str>) -> Result<String, String>
     match (keys.len(), name) {
         (1, _) => Ok(named[0].key.clone()),
         (0, Some(n)) => Err(format!("no runner {n}")),
-        (0, None) => Err("no runner yet: start one with `ntwk-agents runner`".to_string()),
+        (0, None) => Err("no runner yet: start one with `ntwk-agents runner start`".to_string()),
         (_, Some(n)) => Err(format!("more than one runner {n}: name it by its key")),
         (_, None) => Err("more than one runner".to_string()),
     }

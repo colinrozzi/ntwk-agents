@@ -113,6 +113,7 @@ exports {
     // agent's first repo, in .agents); and your home, a full path, which its filesystem handler has: its kinds and
     // runner.toml are in .config/ntwk-agents there ("": it has neither, so no agents in containers). Answers its key
     ntwk:agents/runner.setup: func(core: string, name: string, socket: string, workspaces: string, your-home: string) -> result<string, string>,
+    // an error: the first that went wrong in this one. What could go on did
     ntwk:agents/runner.tick: func() -> result<_, string>,
 
     theater:simple/process-client.on-output: func(process-id: string, stream: string, data: list<u8>) -> result<_, string>,

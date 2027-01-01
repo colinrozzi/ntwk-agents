@@ -223,6 +223,22 @@ fn lock(home: &Path) -> Result<Option<File>, String> {
     }
 }
 
+/// Whether an app is up in this home: ntwk-agents' own, or a keeper's, which takes the same lock. Nothing is made there.
+/// (It's asked by taking the lock for a moment, with others who ask)
+pub fn in_use(home: &Path) -> Result<bool, String> {
+    let path = home.join("lock");
+    let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+    let file = match File::open(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        r => r.map_err(failed)?,
+    };
+    match file.try_lock_shared() {
+        Ok(()) => Ok(false),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+        Err(std::fs::TryLockError::Error(e)) => Err(failed(e)),
+    }
+}
+
 /// The addresses listed in a peers folder
 fn listed(dir: &Path) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };

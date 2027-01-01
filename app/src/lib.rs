@@ -8,12 +8,15 @@
 
 extern crate alloc;
 
+mod status;
+
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 use packr_guest::{export, import, pack_types, Value, ValueType};
+use status::Status;
 use theater_guest::StateCell;
 
 packr_guest::setup_guest!();
@@ -69,8 +72,12 @@ struct State {
     node_manifest: String,
     home: String,
     sync: String,
+    /// what it leaves for `ntwk-agents runner status`, or the controller's
+    status: Status,
     /// the runner's name: "" for none
     runner_name: String,
+    /// and its key, once it's up
+    key: String,
     socket: String,
     workspaces: String,
     /// your home, a full path, for its kinds and its agents' containers: "" for neither
@@ -209,7 +216,10 @@ fn start_runner() -> Result<(), String> {
     let at = if home.is_empty() { String::new() } else { format!("path = \"{}\"", home) };
     let id = spawn(RUNNER_MANIFEST.replace("{home}", &at))?;
     STATE.with_mut(|st| st.runner = id.clone());
-    call(&id, "ntwk:agents/runner.setup", vec![s(&core), s(&name), s(&socket), s(&workspaces), s(&home)]).map(|_| ())
+    if let Value::String(key) = call(&id, "ntwk:agents/runner.setup", vec![s(&core), s(&name), s(&socket), s(&workspaces), s(&home)])? {
+        STATE.with_mut(|st| st.key = key);
+    }
+    Ok(())
 }
 
 fn start_controller() -> Result<(), String> {
@@ -282,19 +292,54 @@ fn setup_as_controller(home: String, sync: String, tickets: String, as_coordinat
 }
 
 fn fresh(home: String, sync: String, node_manifest: String) -> State {
-    State { node_manifest, home, sync, runner_name: String::new(), socket: String::new(), workspaces: String::new(), your_home: String::new(), as_coordinator: false, controls: None, node: String::new(), core: String::new(), runner: String::new(), controller: String::new(), stopping: Vec::new(), restarts: 0 }
+    State { node_manifest, home, sync, status: Status::default(), key: String::new(), runner_name: String::new(), socket: String::new(), workspaces: String::new(), your_home: String::new(), as_coordinator: false, controls: None, node: String::new(), core: String::new(), runner: String::new(), controller: String::new(), stopping: Vec::new(), restarts: 0 }
 }
 
 fn set_up(state: State) -> Value {
-    let r = (|| {
-        STATE.set(state);
+    // a command's app is neither, and is gone in a moment
+    let keeps = !state.runner_name.is_empty() || state.controls.is_some();
+    let status = if keeps { Status::of(&state.home) } else { Status::default() };
+    let r: Result<Value, String> = (|| {
+        STATE.set(State { status, ..state });
         start_node()?;
         start_core()?;
         start_runner()?;
         start_controller()?;
         Ok(Value::String(get(|st| st.core.clone())))
     })();
+    match &r {
+        Ok(_) => STATE.with(|st| st.status.up(&st.runner_name, &st.key)),
+        Err(e) => stands(Some(e)),
+    }
     answer(r, ValueType::String)
+}
+
+/// Have its status say what's wrong, if anything is, and its log too, when that's news
+fn stands(wrong: Option<&str>) {
+    let mut status = STATE.with_mut(|st| core::mem::take(&mut st.status));
+    if let (true, Some(e)) = (status.stands(wrong), wrong) {
+        log(format!("agents-app: failing: {}", e));
+    }
+    STATE.with_mut(|st| st.status = status);
+}
+
+/// What the controller says of itself goes in its status
+fn note_controller(id: &str) {
+    let Ok(Value::Record { fields, .. }) = call(id, "ntwk:agents/controller.standing", vec![]) else { return };
+    let field = |name: &str| fields.iter().find(|(n, _)| n == name).map(|(_, v)| v);
+    let words = |name: &str| match field(name) {
+        Some(Value::String(x)) => x.clone(),
+        _ => String::new(),
+    };
+    match (field("works"), field("failures")) {
+        (Some(Value::Bool(true)), _) => stands(None),
+        // not known yet
+        (_, Some(Value::U32(0))) => {}
+        _ => stands(Some(&words("error"))),
+    }
+    let mut status = STATE.with_mut(|st| core::mem::take(&mut st.status));
+    status.did(&words("last"));
+    STATE.with_mut(|st| st.status = status);
 }
 
 #[export(name = "ntwk:agents/app.core")]
@@ -327,11 +372,14 @@ fn add_peer(address: String) -> Value {
 fn tick() -> Value {
     let r = to_core("tick", vec![]).map(|_| ());
     let (runner, controller) = if STATE.is_set() { STATE.with(|st| (st.runner.clone(), st.controller.clone())) } else { Default::default() };
-    for (child, what, patience) in [(runner, "runner", None), (controller, "controller", Some(CONTROLLER_PATIENCE))] {
-        if !child.is_empty() {
-            if let Err(e) = call_within(patience, &child, &format!("ntwk:agents/{}.tick", what), vec![]) {
-                log(format!("agents-app: {}: {}", what, e));
-            }
+    if !runner.is_empty() {
+        let r = call(&runner, "ntwk:agents/runner.tick", vec![]);
+        stands(r.err().as_deref());
+    }
+    if !controller.is_empty() {
+        match call_within(Some(CONTROLLER_PATIENCE), &controller, "ntwk:agents/controller.tick", vec![]) {
+            Ok(_) => note_controller(&controller),
+            Err(e) => stands(Some(&e)),
         }
     }
     unit(r)
@@ -374,6 +422,7 @@ fn handle_actor_event(subject: String, event_type: String, _data: Vec<u8>) -> Va
             log(format!("agents-app: {} ({:?}): {}", &subject[..8.min(subject.len())], kind, event_type));
             let r = restart(kind);
             if let Err(e) = &r {
+                stands(Some(e));
                 // an app without one of its actors isn't up, so it shouldn't look like it
                 let _ = die(e.clone());
             }

@@ -88,7 +88,7 @@ pkgs.testers.runNixOSTest {
     machine.wait_for_unit("multi-user.target")
     machine.wait_for_unit("user@1000.service")
     me("mkdir -p begin src/work .config/ntwk-agents && git -C src/work init -q && git -C src/work -c user.name=me -c user.email=me@example.com commit -q --allow-empty -m first && cp ${settings} .config/ntwk-agents/runner.toml")
-    me("ntwk-agents runner --name test >runner.log 2>&1 &")
+    me("ntwk-agents runner start --name test >runner.log 2>&1 &")
     machine.wait_until_succeeds("grep -q 'running the agents' /home/colin/runner.log", timeout=60)
     for i in range(AGENTS):
         me(f"ntwk-agents work --name a{i} --read /home/colin/begin work")
