@@ -11,6 +11,8 @@ crate-type = ["cdylib"]
 
 [dependencies]
 packr-guest = "0.26"
+sha2 = { version = "0.10", default-features = false }
+toml = { version = "1", default-features = false, features = ["parse", "serde"] }
 theater-guest = { git = "https://github.com/colinrozzi/theater", branch = "main" }
 
 [profile.release]

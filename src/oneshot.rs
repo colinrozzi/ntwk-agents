@@ -38,6 +38,11 @@ struct Args {
     /// start it in a container, where it may read these too
     container: bool,
     reads: Vec<String>,
+    /// not in a container, though its kind may say so
+    no_container: bool,
+    /// its defaults and the start of its brief are from a folder of this name on the runner
+    kind: Option<String>,
+    model: Option<String>,
     timeout: Duration,
     /// the command's arguments; for start, run and work the third on is the prompt or command
     words: Vec<String>,
@@ -47,7 +52,7 @@ struct Args {
 /// is cargo's --json. `--` ends them, for a prompt that starts with one
 fn parse(command: &str, args: &[&str]) -> Result<Args, String> {
     let starts = matches!(command, "start" | "run" | "work");
-    let mut a = Args { runner: None, ticket: None, as_coordinator: false, json: false, container: false, reads: Vec::new(), timeout: DEFAULT_TIMEOUT, words: Vec::new() };
+    let mut a = Args { runner: None, ticket: None, as_coordinator: false, json: false, container: false, reads: Vec::new(), no_container: false, kind: None, model: None, timeout: DEFAULT_TIMEOUT, words: Vec::new() };
     let mut it = args.iter();
     let mut options = true;
     while let Some(&arg) = it.next() {
@@ -66,6 +71,9 @@ fn parse(command: &str, args: &[&str]) -> Result<Args, String> {
             "--json" if matches!(command, "runners" | "ls") => a.json = true,
             "--runner" if starts => a.runner = Some(value()?),
             "--container" if starts => a.container = true,
+            "--no-container" if command == "work" => a.no_container = true,
+            "--kind" if command == "work" => a.kind = Some(value()?),
+            "--model" if matches!(command, "start" | "work") => a.model = Some(value()?),
             "--read" if starts => a.reads.push(there(&value()?)?.to_string()),
             "--ticket" if command == "work" => a.ticket = Some(value()?),
             "--as" => match value()?.as_str() {
@@ -83,7 +91,11 @@ fn parse(command: &str, args: &[&str]) -> Result<Args, String> {
     if let Some(wrong) = wrong_words(command, &a.words) {
         return Err(format!("{command}: {wrong}"));
     }
-    if !a.reads.is_empty() && !a.container {
+    if a.no_container && a.container {
+        return Err("--container or --no-container, not both".to_string());
+    }
+    // a kind may have it in one
+    if !a.reads.is_empty() && !a.container && (a.kind.is_none() || a.no_container) {
         return Err("--read is for an agent in a container (--container): elsewhere it can read what you can".to_string());
     }
     match command {
@@ -246,7 +258,7 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<()
         _ => {
             let runner = pick_runner(&app.runners().await?, args.runner.as_deref()).map_err(|e| format!("{e} (`ntwk-agents runners` lists them, --runner picks one)"))?;
             let (place, prompt) = (args.words[1].as_str(), args.words[2..].join(" "));
-            let new = Start { name: name.into(), runner: runner.clone(), run: "claude-code".into(), prompt: prompt.clone(), container: args.container, reads: args.reads.clone(), ..Start::default() };
+            let new = Start { name: name.into(), runner: runner.clone(), run: "claude-code".into(), prompt: prompt.clone(), container: args.container, reads: args.reads.clone(), no_container: args.no_container, kind: args.kind.clone().unwrap_or_default(), model: args.model.clone().unwrap_or_default(), ..Start::default() };
             let id = match command {
                 "work" => {
                     let (repos, base) = repos_and_base(place)?;
@@ -259,7 +271,7 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<()
                             if tickets.admit(t, &runner).await? {
                                 eprintln!("ntwk-agents: the runner's key is now a member of {}, to sign for its agents", t.project);
                             }
-                            app.start_agent(&Start { r#for: t.id.clone(), prompt: t.brief(&prompt), ..new }).await?
+                            app.start_agent(&Start { r#for: t.id.clone(), prompt: t.brief(&prompt, args.kind.is_some()), ..new }).await?
                         }
                         None => app.start_agent(&new).await?,
                     }
@@ -270,6 +282,9 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<()
             now(format!("{name} was asked for, and its runner hasn't started it. It still may, and one in a container waits while there's no memory for it: `ntwk-agents stop {}` calls it off", &id[..12]));
             let a = until(&app, &id, |a| a.status == "running" || a.status == "ended").await?;
             match a.why.as_str() {
+                _ if a.status == "running" && !a.kind.is_empty() && a.brief.is_empty() => {
+                    return Err(format!("{name} is running, but without its kind, {}: its runner is from before there were any. `ntwk-agents stop {}` stops it", a.kind, &id[..12]));
+                }
                 _ if a.status == "running" => println!("{}", attach(&a)),
                 // a command that was over before this looked
                 "exited 0" => println!("{}", describe(&a)),
@@ -374,6 +389,8 @@ mod tests {
         assert_eq!(words(&a), ["x", "/w", "see", "--read", "it"]);
         let a = parse("work", &["--ticket", "t-3f9a2c", "x", "~/r", "see", "--ticket"]).unwrap();
         assert_eq!((a.ticket.as_deref(), words(&a)), (Some("t-3f9a2c"), vec!["x", "~/r", "see", "--ticket"]));
+        let a = parse("work", &["--kind", "reviewer", "--read", "/data", "--model", "opus", "x", "~/r", "review"]).unwrap();
+        assert_eq!((a.kind.as_deref(), a.model.as_deref(), a.reads.join(" "), a.container), (Some("reviewer"), Some("opus"), "/data".to_string(), false), "its kind may have it in a container");
         for (command, args) in [("ls", vec![]), ("stop", vec!["x"]), ("clean", vec!["x", "force"]), ("work", vec!["x", "~/r", "see", "--as", "it is"])] {
             let all = [vec!["--as", "coordinator"], args.clone()].concat();
             let a = parse(command, &all).unwrap();
@@ -440,6 +457,10 @@ mod tests {
             ("clean", vec!["x", "farce"]),
             ("start", vec!["--read", "/data", "x", "/w"]),
             ("start", vec!["--container", "--read", "data", "x", "/w"]),
+            ("start", vec!["--kind", "builder", "x", "/w"]),
+            ("run", vec!["--model", "opus", "x", "/w", "true"]),
+            ("work", vec!["--container", "--no-container", "x", "~/r"]),
+            ("work", vec!["--kind", "builder", "--no-container", "--read", "/data", "x", "~/r"]),
             ("stop", vec!["--container", "x"]),
             ("resume", vec![]),
             ("start", vec!["--as", "runner", "x", "/w"]),

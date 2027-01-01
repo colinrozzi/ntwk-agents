@@ -16,6 +16,9 @@ use tokio::time::Instant;
 /// The most of a prompt, in bytes. The runner hands it to tmux, whose whole command is at most 16K,
 /// with about 3K of its own in it
 const MOST: usize = 12_000;
+/// The most of it for the ticket, if its kind's brief comes before it: that's on the runner, so how long it
+/// is isn't known here
+const MOST_WITH_KIND: usize = MOST / 2;
 
 /// ntwk-tickets, as a command
 pub struct Tickets {
@@ -155,8 +158,10 @@ impl Ticket {
         vec![w("link", &format!("agent:{agent}")), w("status", "in-progress"), w("assign", runner)]
     }
 
-    /// An agent's first message: the ticket, what else it was given, and how to report back
-    pub fn brief(&self, more: &str) -> String {
+    /// An agent's first message: the ticket, what else it was given, and how to report back. With
+    /// `has_kind`, what its runner puts a brief before
+    pub fn brief(&self, more: &str, has_kind: bool) -> String {
+        let most = if has_kind { MOST_WITH_KIND } else { MOST };
         let name = self.name();
         // by its id: a name may have anything in it, and this is for a shell
         let project = self.project_id.get(..12).unwrap_or(&self.project_id);
@@ -202,8 +207,8 @@ Push and report before that: it's the last thing you do. Once it's done and your
 "
         );
         let cut = format!("\n[It goes on: `ntwk-tickets show {name}` has all of it.]\n");
-        if ticket.len() + rest.len() > MOST {
-            let mut end = MOST.saturating_sub(rest.len() + cut.len()).min(ticket.len());
+        if ticket.len() + rest.len() > most {
+            let mut end = most.saturating_sub(rest.len() + cut.len()).min(ticket.len());
             while !ticket.is_char_boundary(end) {
                 end -= 1;
             }
@@ -228,20 +233,22 @@ mod tests {
 
     #[test]
     fn a_brief_is_the_ticket_then_the_prompt_then_how_to_report() {
-        let b = ticket("It's broken.", &["on Mondays", "\0and\x1b Tuesdays"]).brief("Mind the tests.");
+        let b = ticket("It's broken.", &["on Mondays", "\0and\x1b Tuesdays"]).brief("Mind the tests.", false);
         let at = |x: &str| b.find(x).unwrap_or_else(|| panic!("no {x:?} in {b}"));
         let order = ["# Fix it", "It's broken.", "abababab said:\n\non Mondays", "and Tuesdays", "Mind the tests.", "ntwk-tickets comment --as runner t-3f9a2c3f9a2c ", "ntwk-tickets status --as runner t-3f9a2c3f9a2c done\n"].map(at);
         assert!(order.is_sorted(), "{b}");
         assert!(!b.contains("example.com") && !b.contains("It goes on"), "{b}");
-        let bare = ticket("", &[]).brief("");
+        let bare = ticket("", &[]).brief("", false);
         assert!(!bare.contains("## Comments") && !bare.contains("## And"), "{bare}");
     }
 
     #[test]
     fn a_long_ticket_is_cut_to_what_tmux_takes_and_says_so() {
-        let b = ticket(&"é".repeat(20_000), &["the end"]).brief("Mind the tests.");
-        assert!(b.len() <= MOST && b.len() > MOST - 10, "{}", b.len());
-        assert!(b.contains("`ntwk-tickets show t-3f9a2c3f9a2c` has all of it") && b.contains("Mind the tests.") && b.contains("--as runner"));
+        for (has_kind, most) in [(false, MOST), (true, MOST_WITH_KIND)] {
+            let b = ticket(&"é".repeat(20_000), &["the end"]).brief("Mind the tests.", has_kind);
+            assert!(b.len() <= most && b.len() > most - 10, "{}", b.len());
+            assert!(b.contains("`ntwk-tickets show t-3f9a2c3f9a2c` has all of it") && b.contains("Mind the tests.") && b.contains("--as runner"));
+        }
     }
 
     #[test]

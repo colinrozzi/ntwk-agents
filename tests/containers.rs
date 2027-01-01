@@ -64,7 +64,7 @@ fn home() -> &'static Path {
         let bin = home.join("bin");
         std::fs::create_dir(&bin).unwrap();
         let load = "#!/bin/sh\necho image\n";
-        for (name, script) in [("podman", PODMAN), ("claude", CLAUDE), ("systemctl", "#!/bin/sh\n[ \"$2\" != show ] || echo /agents\n"), ("load", load)] {
+        for (name, script) in [("podman", PODMAN), ("claude", CLAUDE), ("systemctl", "#!/bin/sh\n[ \"$2\" != show ] || echo /agents\n"), ("load", load), ("ntwk-agents", "#!/bin/sh\n")] {
             std::fs::write(bin.join(name), script).unwrap();
             std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
         }
@@ -116,7 +116,7 @@ struct World {
 }
 
 async fn app(dir: &Path) -> (App, String) {
-    let options = RunnerOptions { name: "test".into(), socket: Some(dir.join("tmux").to_string_lossy().into_owned()), workspaces: None, containers: true, github_token: Some(dir.join("token")) };
+    let options = RunnerOptions { name: "test".into(), socket: Some(dir.join("tmux").to_string_lossy().into_owned()), workspaces: None, containers: true, github_token: Some(dir.join("token")), kinds: Some(dir.join("kinds")) };
     let app = App::run(Options { home: dir.join("runner"), keys: dir.join("keys"), sync: ntwk_syncer::free_address().unwrap(), runner: Some(options), peers_dir: None, as_coordinator: false, controller: None }).await.unwrap();
     for _ in 0..150 {
         if let Some(r) = app.runners().await.unwrap().first() {
@@ -141,7 +141,7 @@ impl World {
         let dir = self.dir.path();
         let home = dir.join("runner2");
         copy(&dir.join("runner/node"), &home.join("node"));
-        let options = RunnerOptions { name: "test".into(), socket: Some(dir.join("tmux").to_string_lossy().into_owned()), workspaces: None, containers: true, github_token: None };
+        let options = RunnerOptions { name: "test".into(), socket: Some(dir.join("tmux").to_string_lossy().into_owned()), workspaces: None, containers: true, github_token: None, kinds: None };
         App::run(Options { home, keys: dir.join("keys"), sync: ntwk_syncer::free_address().unwrap(), runner: Some(options), peers_dir: None, as_coordinator: false, controller: None }).await.unwrap()
     }
 
@@ -225,6 +225,9 @@ async fn an_agent_in_a_container_from_start_to_clean() {
     for with in ["RUSTC_WRAPPER=/run/ntwk-agents-room\n", "NTWK_ROOM_THEN=/bin/sccache\n", "_UNKNOWN_LINUX_GNU_RUNNER=/run/ntwk-agents-room --\n", ":/run/ntwk-agents:ro\n"] {
         assert!(has(with), "{with:?} in {args}");
     }
+
+    // and it has the apps it may report and ask for another agent with, where the host has them
+    assert!(has(&format!("-v\n{0}:{0}:ro\n", home().join("bin/ntwk-agents").display())), "{args}");
 
     // Claude Code has its first message and the token, and ~/.claude.json without other projects
     let given = until_says(state(&a).join("home/claude-args"), "hello there").await;
@@ -436,4 +439,45 @@ async fn until_gone(left: &Path) {
 fn copy(from: &Path, to: &Path) {
     assert!(Command::new("mkdir").arg("-p").arg(to.parent().unwrap()).status().unwrap().success());
     assert!(Command::new("cp").arg("-r").args([from, to]).status().unwrap().success());
+}
+
+/// A kind's defaults, and what a start says over them; the longest brief and the most of a ticket with one
+/// (src/ticket.rs) still fit in tmux's command
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_kind_says_whether_it_is_in_a_container_unless_its_start_does() {
+    let w = World::new().await;
+    let kind = w.dir.path().join("kinds/boxed-kind");
+    std::fs::create_dir_all(&kind).unwrap();
+    let (data, more) = (w.dir.path().join("data"), w.dir.path().join("more"));
+    for d in [&data, &more] {
+        std::fs::create_dir(d).unwrap();
+    }
+    let (data, more) = (data.to_string_lossy().into_owned(), more.to_string_lossy().into_owned());
+    std::fs::write(kind.join("kind.toml"), format!("container = true\nmodel = \"opus\"\nreads = [\"{data}\"]\n")).unwrap();
+    std::fs::write(kind.join("brief.md"), format!("{:x<6000}", "You review.")).unwrap();
+    let of_kind = |name: &str| Start { container: false, kind: "boxed-kind".into(), prompt: format!("{:y<6000}", "a ticket"), ..w.agent(name) };
+
+    let id = w.app.start_agent(&of_kind("k-boxed")).await.unwrap();
+    let a = w.until_is(&id, "running").await;
+    assert_eq!((a.container, &a.reads, a.model.as_str(), a.kind.as_str(), a.brief.len()), (true, &vec![data.clone()], "opus", "boxed-kind", 64));
+    assert!(read(container(&a).with_extension("args")).contains(&format!("-v\n{data}:{data}:ro\n")));
+    let given = until_says(state(&a).join("home/claude-args"), "a ticket").await;
+    assert!(given.contains("--model\nopus\nYou review.xxx") && given.contains("xxx\n\na ticketyyy"), "{given}");
+
+    // it goes on as it was, with its model, and isn't briefed again
+    std::fs::write(kind.join("kind.toml"), "model = \"other\"\n").unwrap();
+    w.tell("die");
+    let a = w.until(&id, "resumed", |a| a.status == "running" && a.crashes == 1).await;
+    let given = until_says(state(&a).join("home/claude-args"), "You were stopped").await;
+    assert!(a.container && given.contains("--model\nopus\nYou were stopped") && !given.contains("You review."), "{given}");
+    w.app.stop(&id).await.unwrap();
+    w.until_is(&id, "ended").await;
+
+    std::fs::write(kind.join("kind.toml"), format!("container = true\nreads = [\"{data}\"]\n")).unwrap();
+    let id = w.app.start_agent(&Start { reads: vec![more.clone()], ..of_kind("k-reads") }).await.unwrap();
+    let a = w.until_is(&id, "running").await;
+    assert!(a.container && a.reads == [more], "{a:?}");
+    let id = w.app.start_agent(&Start { no_container: true, ..of_kind("k-host") }).await.unwrap();
+    let a = w.until_is(&id, "running").await;
+    assert!(!a.container && a.reads.is_empty() && !container(&a).exists(), "{a:?}");
 }
