@@ -4,11 +4,14 @@
 //!   ntwk-agents runner [--name <name>] [--workspaces <dir>] [--socket <path>] [--github-token <file>]
 //!                                         run the agents started on this runner, in tmux; their
 //!                                         workspaces go in <dir>, else beside their repos, in .agents
+//!   ntwk-agents controller [--cleanup on|off] [--as coordinator]
+//!                                         do what follows from an event, by rules: an agent whose ticket is done is
+//!                                         stopped, and its workspace cleaned
 //!   ntwk-agents                           start, list and stop agents, in this terminal
 //!   ntwk-agents <command> ...             do one thing, and exit once a runner has (oneshot.rs)
 //!   ntwk-agents migrate <old home>...     move agents from the format before this one (migrate.rs)
 //!
-//! Each keeps its node in `$NTWK_AGENTS_HOME`, or `~/.local/share/ntwk-agents/<runner|cli>`. A home
+//! Each keeps its node in `$NTWK_AGENTS_HOME`, or `~/.local/share/ntwk-agents/<runner|controller|cli>`. A home
 //! is one process's at a time (it's locked), so each command, and a second terminal, takes a free
 //! one in `spare/` there. Each signs with your key (`$NTWK_KEYS`, or `~/.local/share/ntwk/keys`);
 //! a runner writes what became of its agents with its own key there, `ntwk-runner`. The cores on
@@ -24,13 +27,18 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use ntwk_agents::{Agent, App, Options, Runner, RunnerOptions, Start};
+use ntwk_agents::{Agent, App, ControllerOptions, Options, Runner, RunnerOptions, Start, UNLISTED};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 const USAGE: &str = "usage: ntwk-agents runner [--name <name>] [--workspaces <dir>] [--socket <path>] [--github-token <file>]
                                              --socket: tmux's, else $XDG_RUNTIME_DIR/tmux-<uid>/default;
                                              --github-token: what agents in containers get, else in
                                              ~/.config/ntwk-agents/github-token
+       ntwk-agents controller [--cleanup on|off] [--as coordinator]
+                                             stops an agent once its ticket is done, and cleans its
+                                             workspace (kept, and said on the ticket, if that loses work);
+                                             --cleanup off: doesn't (on); --as coordinator: for the agents
+                                             the coordinator started, not yours
        ntwk-agents                         the terminal
        ntwk-agents migrate [--dry-run] <old home>...
                                            move agents of the old format to this one
@@ -91,6 +99,10 @@ async fn main() -> ExitCode {
             Ok(options) => runner(options).await,
             Err(e) => Err(e),
         },
+        ["controller", rest @ ..] => match controller_args(rest) {
+            Ok((options, as_coordinator)) => controller(options, as_coordinator).await,
+            Err(e) => Err(e),
+        },
         ["migrate", rest @ ..] => migrate(rest).await,
         [command, rest @ ..] if oneshot::COMMANDS.contains(command) => return oneshot::main(command, rest).await,
         ["help" | "--help" | "-h", ..] => {
@@ -124,6 +136,44 @@ async fn runner(options: RunnerOptions) -> Result<(), String> {
     println!();
     drop(app);
     Ok(())
+}
+
+// ── the controller ──────────────────────────────────────────────────────────
+
+/// Its options, and whether it signs as the coordinator
+fn controller_args(args: &[&str]) -> Result<(ControllerOptions, bool), String> {
+    let (mut o, mut as_coordinator) = (ControllerOptions { tickets: ticket::program().to_string_lossy().into_owned(), cleanup: true }, false);
+    for pair in args.chunks(2) {
+        match pair {
+            ["--cleanup", on @ ("on" | "off")] => o.cleanup = *on == "on",
+            ["--cleanup", ..] => return Err(format!("--cleanup is on or off\n{USAGE}")),
+            ["--as", "coordinator"] => as_coordinator = true,
+            _ => return Err(format!("controller has no option {}\n{USAGE}", pair.join(" "))),
+        }
+    }
+    Ok((o, as_coordinator))
+}
+
+async fn controller(options: ControllerOptions, as_coordinator: bool) -> Result<(), String> {
+    // one for each that agents are started by: both may be up
+    let home = home(if as_coordinator { "controller-coordinator" } else { "controller" });
+    // unlisted: a command that finds only this up should say that no runner is
+    let app = App::run(Options { controller: Some(options), as_coordinator, ..Options::new(&home, UNLISTED.to_string()) }).await?;
+    println!("ntwk-agents controller: for the agents that {} started", &app.writer()[..16]);
+    println!("  data in {}; ctrl-c to stop", home.display());
+    let gone = async {
+        // the root starts its actors again if they end: it's over only if it can't
+        let mut misses = 0;
+        while misses < 5 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            misses = if app.core().await.is_ok() { 0 } else { misses + 1 };
+        }
+    };
+    tokio::select! {
+        r = tokio::signal::ctrl_c() => r.map_err(|e| e.to_string()),
+        // whoever keeps it up can start it again
+        _ = gone => Err("the app has stopped".to_string()),
+    }
 }
 
 /// Move the agents of old homes to this machine's: the runner's, or the terminal's if this machine has never

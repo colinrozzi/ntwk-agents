@@ -88,6 +88,7 @@ impl World {
             runner: Some(RunnerOptions { name: name.into(), socket: Some(self.socket.clone()), ..RunnerOptions::default() }),
             peers_dir: Some(self.at("peers/agents")),
             as_coordinator: false,
+            controller: None,
         })
         .await
         .unwrap()
@@ -332,7 +333,7 @@ async fn with_two_runners_one_is_picked() {
 async fn a_home_is_one_apps_at_a_time() {
     let w = World::new("lock");
     let _r = w.runner().await;
-    let again = Options { home: w.at("runner-test"), keys: w.at("keys"), sync: ntwk_syncer::free_address().unwrap(), runner: None, peers_dir: None, as_coordinator: false };
+    let again = Options { home: w.at("runner-test"), keys: w.at("keys"), sync: ntwk_syncer::free_address().unwrap(), runner: None, peers_dir: None, as_coordinator: false, controller: None };
     let e = App::run(again).await.err().expect("the runner has it");
     assert!(e.contains("in use"), "{e}");
 }
@@ -408,7 +409,7 @@ async fn a_ticket_is_handed_to_an_agent_and_each_names_the_other() {
 
     // its prompt, whole and as one argument (the agent's record has it as it was sent)
     let prompt = a["prompt"].as_str().unwrap();
-    for x in ["# Fix the timer", "It's late;\n\nby a \"lot\".", "Only on $Mondays.", "mind the --tests", "ntwk-tickets comment --as runner t-3f9a2c3f9a2c ", "ntwk-tickets new --as runner --parent t-3f9a2c3f9a2c cdcdcdcdcdcd "] {
+    for x in ["# Fix the timer", "It's late;\n\nby a \"lot\".", "Only on $Mondays.", "mind the --tests", "ntwk-tickets comment --as runner t-3f9a2c3f9a2c ", "ntwk-tickets new --as runner --parent t-3f9a2c3f9a2c cdcdcdcdcdcd ", "ntwk-tickets status --as runner t-3f9a2c3f9a2c done\n"] {
         assert!(prompt.contains(x), "no {x:?} in {prompt}");
     }
     let args = w.at("src/.agents").join(session(&line)).join("one/claude-args");

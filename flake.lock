@@ -18,7 +18,41 @@
         "type": "github"
       }
     },
+    "flake-utils_2": {
+      "inputs": {
+        "systems": "systems_2"
+      },
+      "locked": {
+        "lastModified": 1794427683,
+        "narHash": "sha256-o7ey9gEilsxaifqJWnBDlYSKbNWYQYtKwDyXeZU2kaU=",
+        "owner": "numtide",
+        "repo": "flake-utils",
+        "rev": "cd489559845d81f673a12885576016c65cbe9363",
+        "type": "github"
+      },
+      "original": {
+        "owner": "numtide",
+        "repo": "flake-utils",
+        "type": "github"
+      }
+    },
     "nixpkgs": {
+      "locked": {
+        "lastModified": 1797493581,
+        "narHash": "sha256-HMxPvn+E8xe2pPmMSAfY5wTMsLiTMo8adcwFCTZ0T9A=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "1e69be93f90631933f1b6cb823bc985c152d2575",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixpkgs-unstable",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "nixpkgs_2": {
       "locked": {
         "lastModified": 1797493581,
         "narHash": "sha256-HMxPvn+E8xe2pPmMSAfY5wTMsLiTMo8adcwFCTZ0T9A=",
@@ -53,16 +87,75 @@
         "type": "github"
       }
     },
+    "ntwk-tickets": {
+      "inputs": {
+        "nixpkgs": [
+          "ntwk-tickets",
+          "ntwk",
+          "nixpkgs"
+        ],
+        "ntwk": "ntwk_2"
+      },
+      "locked": {
+        "lastModified": 1798771616,
+        "narHash": "sha256-ybV7yzj6lZGsTHp2Qawd2gka+lEflfBSreiJhHu1YjM=",
+        "owner": "colinrozzi",
+        "repo": "ntwk-tickets",
+        "rev": "585c56fa97cf6a04832ce7ecf09cbbf26e8972a1",
+        "type": "github"
+      },
+      "original": {
+        "owner": "colinrozzi",
+        "repo": "ntwk-tickets",
+        "rev": "585c56fa97cf6a04832ce7ecf09cbbf26e8972a1",
+        "type": "github"
+      }
+    },
+    "ntwk_2": {
+      "inputs": {
+        "flake-utils": "flake-utils_2",
+        "nixpkgs": "nixpkgs_2"
+      },
+      "locked": {
+        "lastModified": 1798691697,
+        "narHash": "sha256-Q468OcWCHU+tDyu/m+4WOGnXkxIc/h2/e6J0Af6EIm0=",
+        "owner": "colinrozzi",
+        "repo": "ntwk",
+        "rev": "bee62aee714d0d805f03960a0c47542eec4a9cdf",
+        "type": "github"
+      },
+      "original": {
+        "owner": "colinrozzi",
+        "repo": "ntwk",
+        "type": "github"
+      }
+    },
     "root": {
       "inputs": {
         "nixpkgs": [
           "ntwk",
           "nixpkgs"
         ],
-        "ntwk": "ntwk"
+        "ntwk": "ntwk",
+        "ntwk-tickets": "ntwk-tickets"
       }
     },
     "systems": {
+      "locked": {
+        "lastModified": 1791244623,
+        "narHash": "sha256-uuanbkFk8a313Zfrxdcz8Us/yQtaxNnKJtX8v0ZPpd8=",
+        "owner": "nix-systems",
+        "repo": "default",
+        "rev": "d36eeed142f88b5a636f2e3856a53c61654cf29b",
+        "type": "github"
+      },
+      "original": {
+        "owner": "nix-systems",
+        "repo": "default",
+        "type": "github"
+      }
+    },
+    "systems_2": {
       "locked": {
         "lastModified": 1791244623,
         "narHash": "sha256-uuanbkFk8a313Zfrxdcz8Us/yQtaxNnKJtX8v0ZPpd8=",

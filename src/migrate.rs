@@ -383,7 +383,7 @@ async fn check(files: &[(&New, Option<Vec<u8>>)], owner: &SigningKey, want: &Is)
     std::fs::create_dir(&keys).and_then(|_| std::fs::write(keys.join(format!("{OWNER}.key")), seed)).map_err(|e| e.to_string())?;
     // a node doesn't check what's in its own store, so it takes ones not signed here too
     write_store(&home.join("node"), files.iter().map(|(n, f)| (*n, f.clone().unwrap_or_else(|| [&[0; 64], n.text.as_slice()].concat()))))?;
-    let opts = Options { home, keys, sync: UNLISTED.to_string(), runner: None, peers_dir: None, as_coordinator: false };
+    let opts = Options { home, keys, sync: UNLISTED.to_string(), runner: None, peers_dir: None, as_coordinator: false, controller: None };
     let app = App::run_spare(opts, true, &dir.path().join("spare"), false).await?;
     let (mut last, mut since) = (is(&app).await?, tokio::time::Instant::now());
     loop {
