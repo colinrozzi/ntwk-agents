@@ -180,11 +180,14 @@ mount "$cache/nix" "$HOME/.cache/nix"
 for k in ntwk-me ntwk-runner; do
   [ ! -e "$keys/$k.key" ] || mount "$keys/$k.key" "$keys/$k.key" ro
 done
-# the homes of ntwk-tickets' commands, each locked while it's in use, here as outside: a new one
-# takes long to catch up
-tickets=$HOME/.local/share/ntwk-tickets/spare
-[ ! -d "$tickets" ] || mount "$tickets" "$tickets"
-program ntwk-tickets || :
+# its apps to report with, and to ask for another agent with (a review, say: README.md, Kinds). The
+# homes of their commands are each locked while they're in use, here as outside: a new one takes long
+# to catch up
+for app in ntwk-tickets ntwk-agents; do
+  spare=$HOME/.local/share/$app/spare
+  [ ! -d "$spare" ] || mount "$spare" "$spare"
+  program "$app" || :
+done
 # the host's Claude Code, so everything that writes ~/.claude is one version
 program claude || [ "$1" != claude ] || die "there's no claude on the runner's PATH"
 

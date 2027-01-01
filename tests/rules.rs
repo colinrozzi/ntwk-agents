@@ -183,6 +183,32 @@ async fn an_agent_is_its_starters_to_stop_and_its_runners_to_tell_of() {
     assert_eq!((b.status.as_str(), b.session.as_str(), b.activity.as_str(), b.since, b.why.as_str()), ("running", "b-1", "silent", Some(1700000000), ""));
 }
 
+/// What an agent got of its kind is its runner's to say, once, before it runs; and of no other agent
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agent_is_briefed_once_by_its_runner() {
+    let (r, other) = (Who(2), Who(3));
+    let (mut s, fleet) = Store::new();
+    let adds = [runner(&r, "r"), runner(&other, "other")].map(|b| s.write(&OWNER, &[&fleet], &b));
+    let of_kind = agent("a", &r).replace("nonce", "in host\nmodel haiku\nof-kind builder\nnonce");
+    let a = s.write(&OWNER, &[&adds[0], &adds[1]], &of_kind);
+    let b = s.write(&OWNER, &[&a], &agent("b", &r));
+    let c = s.write(&OWNER, &[&b], &of_kind.replace("name a", "name c"));
+    let brief = |n: &str| format!("brief sha256:{}\nin container\nreads /{n}\nmodel {n}\n\nYou are {n}.", n.repeat(64));
+    let x = s.write(&other, &[&c], &on("briefed", &a, &brief("1")));
+    let x = s.write(&OWNER, &[&x], &on("briefed", &a, &brief("2")));
+    let x = s.write(&r, &[&x], &on("briefed", &a, &brief("3")));
+    let x = s.write(&r, &[&x], &on("briefed", &a, &brief("4")));
+    let x = s.write(&r, &[&x], &on("briefed", &b, &brief("5")));
+    let x = s.write(&r, &[&x], &on("running", &c, "session c-1\n"));
+    s.write(&r, &[&x], &on("briefed", &c, &brief("6")));
+
+    let (_, agents) = s.read().await;
+    let is = |n: &str| (agents[n].kind.as_str(), agents[n].brief.as_str(), agents[n].container, agents[n].reads.join(" "), agents[n].model.as_str());
+    assert_eq!(is("a"), ("builder", "3".repeat(64).as_str(), true, "/3".to_string(), "3"));
+    assert_eq!(is("b"), ("", "", false, String::new(), ""));
+    assert_eq!(is("c"), ("builder", "", false, String::new(), "haiku"));
+}
+
 /// Two that hadn't seen each other are in the order of the graph and then of their ids, on every node
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn what_happened_at_once_is_in_one_order() {

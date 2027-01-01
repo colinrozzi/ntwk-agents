@@ -156,3 +156,17 @@ Whoever starts an agent in a repository has already said it may work there, and 
 agent outside a container uses your own file, so there Claude Code still asks you, once for each repository.
 
 *Decided in building, ticket t-fcbe5ca2b524.*
+
+## An agent's record has what it was started with
+
+An agent of a kind gets its defaults and its brief from a folder on its runner. The runner publishes what it read, the
+whole brief with its sha256, before it starts the agent, and then starts it from that event and not from the folder.
+
+**Why:** the folder is edited, and the agent isn't. What one was told has to be known when its work is judged, and after
+a crash or a restart of the runner it has to be the same agent.
+
+**So:** the runner reads the folder, not the command, which may run on another machine or in a container. What a start says
+itself goes before what the kind does. A kind that isn't there, or that says something unknown, ends the agent with that
+as the reason: it's never started as something else.
+
+*The folder: Colin, 2027-01-01 (ticket t-8519c9b42d0c). The event: decided in building, the same ticket.*

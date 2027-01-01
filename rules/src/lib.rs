@@ -16,7 +16,7 @@ extern crate alloc;
 
 mod agent;
 
-use agent::{bare, is_hex, Agent, CONTAINER};
+use agent::{bare, is_hex, Agent, CONTAINER, HOST};
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -74,7 +74,7 @@ const RUNNER_KEY: &str = "ntwk-runner";
 const COORDINATOR_KEY: &str = "ntwk-coordinator";
 /// These rules, as their output names them. **What counts changed? Then so must this number:** the output of
 /// the old rules stays what it was, and the new ones write another
-const RULES: &str = "agents 1";
+const RULES: &str = "agents 2";
 /// What an agent can be doing
 const ACTIVITIES: [&str; 6] = ["working", "idle", "waiting", "done", "blocked", "silent"];
 /// The fleet's genesis. Nothing in it varies, so every node of its owner's makes the same one
@@ -177,13 +177,13 @@ impl Fleet {
             let last = held.changes.last().map_or(true, |l| *l < place);
             held.changes.insert(place);
             if last {
-                held.now.apply(&e.kind, |line| e.get(line));
+                held.now.apply(&e.kind, |line| e.get(line), &e.rest);
             } else {
                 // it comes before others: from the start again
                 held.now = started(&self.events[bare(e.get("agent"))]);
                 for (_, c) in &held.changes {
                     let c = &self.events[c];
-                    held.now.apply(&c.kind, |line| c.get(line));
+                    held.now.apply(&c.kind, |line| c.get(line), &c.rest);
                 }
             }
         }
@@ -221,7 +221,7 @@ impl Fleet {
                 match kind {
                     "stop" | "resume" | "clean" => e.author == a.author,
                     "activity" => e.author == a.runner && ACTIVITIES.contains(&e.get("is")),
-                    "running" | "crashed" | "resumed" | "ended" | "cleaned" => e.author == a.runner,
+                    "briefed" | "running" | "crashed" | "resumed" | "ended" | "cleaned" => e.author == a.runner,
                     _ => false,
                 }
             }
@@ -433,6 +433,10 @@ fn agent_value(id: &str, a: &Agent) -> Value {
             ("cleaned", Value::U32(a.clean_done)),
             ("within", s(&a.within)),
             ("reads", s(&a.reads)),
+            ("model", s(&a.model)),
+            ("kind", s(&a.of_kind)),
+            ("brief", s(&a.brief)),
+            ("brief-id", s(&a.brief_id)),
             ("socket", s(&a.socket)),
             ("crashes", Value::U32(a.crashes)),
             ("crash", s(&a.crash)),
@@ -478,6 +482,8 @@ fn write_on(agent: &str, kind: &str, rest: String) -> Result<String, String> {
             "clean" if a.repos.is_empty() && a.within.is_empty() => return Err("it has no workspace"),
             "clean" | "cleaned" => {}
             _ if a.why.is_some() => return Err("it has ended"),
+            "briefed" if a.of_kind.is_empty() => return Err("it has no kind"),
+            "briefed" if !a.brief_id.is_empty() => return Err("it has been briefed already"),
             "resume" | "resumed" if a.crashes == a.resumes => return Err("it hasn't crashed"),
             "crashed" if a.crashes > a.resumes => return Err("it has crashed already"),
             _ => {}
@@ -596,8 +602,34 @@ fn is_full(path: &str) -> bool {
     path.starts_with('/') || path == "~" || path.starts_with("~/")
 }
 
+/// The line for the folders an agent in a container may read, if any
+fn reads_line(reads: &[String]) -> Result<String, String> {
+    if reads.is_empty() {
+        return Ok(String::new());
+    }
+    for r in reads {
+        // a colon or comma would end the path in a container's mounts
+        if !is_full(r) || r.contains(|c: char| c.is_whitespace() || c == ':' || c == ',') {
+            return Err(format!("a folder to read is a full path, or one from the runner's home (~/), without spaces, colons or commas: {}", r));
+        }
+    }
+    Ok(format!("reads {}\n", one_line("the folders to read", &reads.join(" "))?))
+}
+
+/// The line for the model Claude Code is to use, if one is named
+fn model_line(model: &str) -> Result<String, String> {
+    if model.is_empty() {
+        return Ok(String::new());
+    }
+    let model = one_line("a model", model)?;
+    if model.contains(char::is_whitespace) || model.starts_with('-') {
+        return Err(format!("a model is one word, as `claude --model` takes it: {}", model));
+    }
+    Ok(format!("model {}\n", model))
+}
+
 #[export(name = "ntwk:agents/rules.start")]
-fn start(name: String, runner: String, run: String, dir: String, prompt: String, repos: Vec<String>, base: String, what_for: String, within: String, reads: Vec<String>) -> Value {
+fn start(name: String, runner: String, run: String, dir: String, prompt: String, repos: Vec<String>, base: String, what_for: String, within: String, reads: Vec<String>, kind: String, model: String) -> Value {
     string((|| {
         set_up()?;
         let name = one_line("a name", &name)?;
@@ -616,19 +648,23 @@ fn start(name: String, runner: String, run: String, dir: String, prompt: String,
             _ => return Err("what an agent is for is an id: 64 hex".to_string()),
         };
         let mut isolation = match within.as_str() {
-            "" if reads.is_empty() => String::new(),
-            "" => return Err("folders to read are for an agent in a container: elsewhere it can read what you can".to_string()),
+            // its kind may say
+            "" if reads.is_empty() || !kind.is_empty() => String::new(),
+            HOST if reads.is_empty() && !kind.is_empty() => format!("in {}\n", HOST),
+            "" | HOST => return Err("folders to read are for an agent in a container: elsewhere it can read what you can".to_string()),
             CONTAINER => format!("in {}\n", CONTAINER),
             _ => return Err("an agent runs in a container, or as its runner runs them".to_string()),
         };
-        if !reads.is_empty() {
-            for r in &reads {
-                // a colon or comma would end the path in a container's mounts
-                if !is_full(r) || r.contains(|c: char| c.is_whitespace() || c == ':' || c == ',') {
-                    return Err(format!("a folder to read is a full path, or one from the runner's home (~/), without spaces, colons or commas: {}", r));
-                }
+        isolation.push_str(&reads_line(&reads)?);
+        if run != "claude-code" && !(kind.is_empty() && model.is_empty()) {
+            return Err("a kind and a model are for Claude Code, not a command".to_string());
+        }
+        let mut claude = model_line(&model)?;
+        if !kind.is_empty() {
+            if !agent::is_kind(&kind) {
+                return Err(format!("a kind is a folder's name, of letters, digits, - and _: {}", kind));
             }
-            isolation.push_str(&format!("reads {}\n", one_line("the folders to read", &reads.join(" "))?));
+            claude.push_str(&format!("of-kind {}\n", kind));
         }
         // with repos, the runner makes its directory: the workspace
         let mut workspace = String::new();
@@ -657,7 +693,7 @@ fn start(name: String, runner: String, run: String, dir: String, prompt: String,
         // the coordinator starts agents once it's been added
         let coordinator = STATE.with(|st| st.coordinator.clone());
         let added = coordinator.map(|key| add(format!("coordinator {}\n", key_of(&key)))).transpose()?;
-        write(signer(), added, format!("kind agent\nname {}\nrunner {}\nrun {}\ndir {}\n{}{}{}nonce {:016x}\n\n{}", name, key_of(&runner), run, dir, workspace, what_for, isolation, random_u64(), prompt))
+        write(signer(), added, format!("kind agent\nname {}\nrunner {}\nrun {}\ndir {}\n{}{}{}{}nonce {:016x}\n\n{}", name, key_of(&runner), run, dir, workspace, what_for, isolation, claude, random_u64(), prompt))
     })())
 }
 
@@ -685,6 +721,22 @@ fn announce(name: String) -> Value {
         add(format!("runner {}\nname {}\n", key_of(&key), name))?;
         STATE.with_mut(|st| st.runner = key.clone());
         Ok(key)
+    })())
+}
+
+/// What an agent got from its kind, with what its start said over that
+#[export(name = "ntwk:agents/rules.briefed")]
+fn briefed(agent: String, brief_id: String, brief: String, within: String, reads: Vec<String>, model: String) -> Value {
+    string((|| {
+        if !is_hex(&brief_id) {
+            return Err("a brief goes by its sha256: 64 hex".to_string());
+        }
+        let isolation = match within.as_str() {
+            "" if reads.is_empty() => String::new(),
+            CONTAINER => format!("in {}\n{}", CONTAINER, reads_line(&reads)?),
+            _ => return Err("an agent runs in a container, where it may read folders, or as its runner runs them".to_string()),
+        };
+        write_on(&agent, "briefed", format!("brief {}\n{}{}\n{}", id_of(&brief_id), isolation, model_line(&model)?, brief))
     })())
 }
 

@@ -5,7 +5,9 @@
 // containers, ntwk-agents-podman (podman/), which makes and removes them. Nothing else.
 //
 // Each tick it reconciles the agents that name it with its tmux sessions:
-//   starting  → make its workspace (if it has repos), check its directory, start it
+//   starting  → if it has a kind, read that (~/.config/ntwk-agents/kinds/<kind>, src/kind.rs) and say what
+//               the agent got of it: `briefed`. Once the core shows that,
+//               make its workspace (if it has repos), check its directory, start it
 //               (remain-on-exit on, so its end is kept), `running`. One in a container waits in its
 //               session, still starting, while there's no memory for it
 //   running   → its pane exited: `ended` with the status, and the session closed; gone: `ended`;

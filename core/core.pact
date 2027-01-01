@@ -54,6 +54,14 @@ record agent {
     within: string,
     // in a container: folders it may read besides its own (space between)
     reads: string,
+    // the model Claude Code is to use, or "" (its own default)
+    model: string,
+    // the kind it was started as, or "". Until its runner has read that (briefed), within (then host too: not
+    // in a container), reads and model are what its start says over it; then what it got
+    kind: string,
+    // the brief it got from its kind, which comes before its prompt, and its sha256
+    brief: string,
+    brief-id: string,
     // the tmux socket its session is on, a full path; "" for tmux's own, or the runner didn't say
     socket: string,
     // how many times it has crashed, and why the last time
@@ -145,11 +153,12 @@ imports {
         writer: func() -> string,
         agents: func() -> list<agent>,
         runners: func() -> list<runner>,
-        start: func(name: string, runner: string, run: string, dir: string, prompt: string, repos: list<string>, base: string, for: string, within: string, reads: list<string>) -> result<string, string>,
+        start: func(name: string, runner: string, run: string, dir: string, prompt: string, repos: list<string>, base: string, for: string, within: string, reads: list<string>, kind: string, model: string) -> result<string, string>,
         stop: func(agent: string) -> result<string, string>,
         resume: func(agent: string) -> result<string, string>,
         clean: func(agent: string, force: bool) -> result<string, string>,
         announce: func(name: string) -> result<string, string>,
+        briefed: func(agent: string, brief-id: string, brief: string, within: string, reads: list<string>, model: string) -> result<string, string>,
         running: func(agent: string, session: string, workspace: string, branch: string, socket: string) -> result<string, string>,
         activity: func(agent: string, activity: string, note: string, since: string) -> result<string, string>,
         ended: func(agent: string, why: string) -> result<string, string>,
@@ -181,7 +190,7 @@ exports {
     ntwk:agents/core.runners: func() -> result<list<runner>, string>,
     // whether this has all that the nodes it's connected to have
     ntwk:agents/core.in-step: func() -> result<step, string>,
-    ntwk:agents/core.start: func(name: string, runner: string, run: string, dir: string, prompt: string, repos: list<string>, base: string, for: string, within: string, reads: list<string>) -> result<string, string>,
+    ntwk:agents/core.start: func(name: string, runner: string, run: string, dir: string, prompt: string, repos: list<string>, base: string, for: string, within: string, reads: list<string>, kind: string, model: string) -> result<string, string>,
     ntwk:agents/core.stop: func(agent: string) -> result<string, string>,
     // go on with a crashed agent
     ntwk:agents/core.resume: func(agent: string) -> result<string, string>,
@@ -190,6 +199,7 @@ exports {
     ntwk:agents/core.has-read: func() -> result<bool, string>,
     // for a runner (whose app holds the key ntwk-runner)
     ntwk:agents/core.announce: func(name: string) -> result<string, string>,
+    ntwk:agents/core.briefed: func(agent: string, brief-id: string, brief: string, within: string, reads: list<string>, model: string) -> result<string, string>,
     ntwk:agents/core.running: func(agent: string, session: string, workspace: string, branch: string, socket: string) -> result<string, string>,
     ntwk:agents/core.activity: func(agent: string, activity: string, note: string, since: string) -> result<string, string>,
     ntwk:agents/core.ended: func(agent: string, why: string) -> result<string, string>,

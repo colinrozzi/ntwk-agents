@@ -61,7 +61,7 @@ fn rules_agents() -> Value;
 #[import(module = "ntwk:agents/rules", name = "runners")]
 fn rules_runners() -> Value;
 #[import(module = "ntwk:agents/rules", name = "start")]
-fn rules_start(name: String, runner: String, run: String, dir: String, prompt: String, repos: Vec<String>, base: String, what_for: String, within: String, reads: Vec<String>) -> Result<String, String>;
+fn rules_start(name: String, runner: String, run: String, dir: String, prompt: String, repos: Vec<String>, base: String, what_for: String, within: String, reads: Vec<String>, kind: String, model: String) -> Result<String, String>;
 #[import(module = "ntwk:agents/rules", name = "clean")]
 fn rules_clean(agent: String, force: bool) -> Result<String, String>;
 #[import(module = "ntwk:agents/rules", name = "cleaned")]
@@ -70,6 +70,8 @@ fn rules_cleaned(agent: String, why: String) -> Result<String, String>;
 fn rules_stop(agent: String) -> Result<String, String>;
 #[import(module = "ntwk:agents/rules", name = "announce")]
 fn rules_announce(name: String) -> Result<String, String>;
+#[import(module = "ntwk:agents/rules", name = "briefed")]
+fn rules_briefed(agent: String, brief_id: String, brief: String, within: String, reads: Vec<String>, model: String) -> Result<String, String>;
 #[import(module = "ntwk:agents/rules", name = "running")]
 fn rules_running(agent: String, session: String, workspace: String, branch: String, socket: String) -> Result<String, String>;
 #[import(module = "ntwk:agents/rules", name = "activity")]
@@ -296,8 +298,8 @@ fn runners() -> Value {
 }
 
 #[export(name = "ntwk:agents/core.start")]
-fn start(name: String, runner: String, run: String, dir: String, prompt: String, repos: Vec<String>, base: String, what_for: String, within: String, reads: Vec<String>) -> Value {
-    string(ready().and_then(|_| rules_start(name, runner, run, dir, prompt, repos, base, what_for, within, reads)))
+fn start(name: String, runner: String, run: String, dir: String, prompt: String, repos: Vec<String>, base: String, what_for: String, within: String, reads: Vec<String>, kind: String, model: String) -> Value {
+    string(ready().and_then(|_| rules_start(name, runner, run, dir, prompt, repos, base, what_for, within, reads, kind, model)))
 }
 
 #[export(name = "ntwk:agents/core.clean")]
@@ -318,6 +320,11 @@ fn stop(agent: String) -> Value {
 #[export(name = "ntwk:agents/core.announce")]
 fn announce(name: String) -> Value {
     string(ready().and_then(|_| rules_announce(name)))
+}
+
+#[export(name = "ntwk:agents/core.briefed")]
+fn briefed(agent: String, brief_id: String, brief: String, within: String, reads: Vec<String>, model: String) -> Value {
+    string(ready().and_then(|_| rules_briefed(agent, brief_id, brief, within, reads, model)))
 }
 
 #[export(name = "ntwk:agents/core.running")]

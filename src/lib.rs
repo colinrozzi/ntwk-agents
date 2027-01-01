@@ -68,6 +68,12 @@ pub struct Agent {
     pub container: bool,
     /// in one: the folders it may read besides its own
     pub reads: Vec<String>,
+    /// the model Claude Code is to use, or empty: its own default
+    pub model: String,
+    /// the kind it was started as, or empty; and, once its runner has read that, the sha256 of the brief it
+    /// got from it. Until then the three above are only what its start says itself
+    pub kind: String,
+    pub brief: String,
     /// the tmux socket its session is on, a full path; empty: tmux's own, or its runner didn't say
     pub socket: String,
     /// how many times it has crashed, and why the last time
@@ -105,6 +111,13 @@ pub struct Start {
     pub container: bool,
     /// and there, folders it may read besides its own
     pub reads: Vec<String>,
+    /// the model Claude Code is to use; empty: its kind's, or its own default
+    pub model: String,
+    /// a kind: a folder on its runner (`~/.config/ntwk-agents/kinds/<kind>`) with defaults for
+    /// `container`, `reads` and `model`, and a brief that comes before the prompt
+    pub kind: String,
+    /// not in a container, whatever its kind says
+    pub no_container: bool,
 }
 
 /// To be a runner: what it's called, and the tmux socket its agents' sessions are on
@@ -153,6 +166,8 @@ pub const UNLISTED: &str = "127.0.0.1:0";
 
 /// What an agent's genesis says for one in a container
 const CONTAINER: &str = "container";
+/// And for one that isn't to be in one, though its kind may say so
+const HOST: &str = "host";
 
 /// How often an unlisted core looks for others
 const LOOK: Duration = Duration::from_secs(1);
@@ -342,6 +357,9 @@ impl App {
                 cleans: number(field(a, "cleans")),
                 container: string(field(a, "within")) == CONTAINER,
                 reads: string(field(a, "reads")).split_whitespace().map(String::from).collect(),
+                model: string(field(a, "model")),
+                kind: string(field(a, "kind")),
+                brief: string(field(a, "brief-id")),
                 socket: string(field(a, "socket")),
                 crashes: number(field(a, "crashes")),
                 crash: string(field(a, "crash")),
@@ -363,8 +381,14 @@ impl App {
 
     /// Start an agent. Answers its id
     pub async fn start_agent(&self, a: &Start) -> Result<String, String> {
-        let within = if a.container { CONTAINER } else { "" };
-        self.call("start", vec![s(&a.name), s(&a.runner), s(&a.run), s(&a.dir), s(&a.prompt), list(&a.repos), s(&a.base), s(&a.r#for), s(within), list(&a.reads)]).await.map(text)
+        let within = match (a.container, a.no_container) {
+            (true, true) => return Err("in a container, or not: one of the two".to_string()),
+            (true, _) => CONTAINER,
+            // with no kind, that's how it is anyway
+            (_, true) if !a.kind.is_empty() => HOST,
+            _ => "",
+        };
+        self.call("start", vec![s(&a.name), s(&a.runner), s(&a.run), s(&a.dir), s(&a.prompt), list(&a.repos), s(&a.base), s(&a.r#for), s(within), list(&a.reads), s(&a.kind), s(&a.model)]).await.map(text)
     }
 
     /// Go on with an agent that crashed: its runner does by itself the first time only
