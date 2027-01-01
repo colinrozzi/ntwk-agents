@@ -314,20 +314,12 @@ async fn runners(app: &App, json: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// What `ls --json` lists
-#[derive(serde::Serialize)]
-#[serde(untagged)]
-enum Row<'a> {
-    Agent(&'a Agent),
-    Failing(&'a failing::Failing),
-}
-
 async fn ls(app: &App, json: bool) -> Result<(), String> {
-    let agents = app.agents().await?;
+    let mut agents = app.agents().await?;
     let failing = failing_controllers();
     if json {
-        // after the agents, as an element with no `id`: what reads the list goes on working
-        return print_json(&agents.iter().map(Row::Agent).chain(failing.iter().map(Row::Failing)).collect::<Vec<_>>());
+        agents.extend(failing.into_iter().map(failing::as_agent));
+        return print_json(&agents);
     }
     for f in &failing {
         println!("{}", failing::describe(f));

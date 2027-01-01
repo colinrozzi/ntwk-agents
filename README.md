@@ -159,9 +159,11 @@ ticket goes to done, the agent it was given to (`work --ticket`) is stopped, and
   half a minute later.
 - **If it can't do its job, it says so.** From the first failure until it works again, `ntwk-agents ls` on its machine starts
   with a line such as `controller: failing since 00:04: ntwk-tickets ls: spawn ... failed: No such file or directory`
-  (`controller-coordinator` for the coordinator's). `ls --json` has it as the last element of its list, one with no `id`:
-  `{"controller": "controller", "status": "failing", "since": <Unix time>, "failures": ..., "error": ...}`. After 10 failures
-  in a row, about five minutes (`--give-up <failures>`), it exits 1, so systemd records the unit as failed, and starts it again.
+  (`controller-coordinator` for the coordinator's). `ls --json` has it as the last of its list, in an agent's
+  fields: `name` is `controller`, `status` and `activity` are `failing`, `note` is the error, `since` is in Unix time, and the others,
+  `id` too, are empty. After 10 failures in a row (`--give-up <failures>`) it exits 1: in about five minutes if each try fails at once,
+  and in about twelve if `ntwk-tickets` hangs, as a try may take 40 seconds. If its node doesn't start, or stops for good, it exits at once.
+  Systemd records the unit as failed, and starts it again.
   The line stays meanwhile, and its time. It's `failing.json` in the controller's home: if you turn a failing one off for good, remove that.
 - **The first time it's started**, agents whose tickets are done by then are cleaned up too.
 

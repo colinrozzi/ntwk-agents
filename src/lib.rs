@@ -23,7 +23,7 @@ pub fn default_peers_dir() -> PathBuf {
 }
 
 /// An agent, as every node of mine sees it
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 pub struct Agent {
     pub id: String,
     /// the id it had before it was moved to this format ([`migrate`]), or empty: a name for it too, and

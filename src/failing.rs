@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use ntwk_agents::Standing;
+use ntwk_agents::{Agent, Standing};
 use serde::{Deserialize, Serialize};
 
 const FILE: &str = "failing.json";
@@ -12,8 +12,6 @@ const FILE: &str = "failing.json";
 pub struct Failing {
     /// which: `controller`, or `controller-coordinator`, the one for the agents that the coordinator started
     pub controller: String,
-    /// failing
-    pub status: String,
     /// in seconds of Unix time
     pub since: u64,
     /// how many times in a row, since it was last started
@@ -42,13 +40,18 @@ pub fn write(home: &Path, controller: &str, now: u64, is: &Standing) -> Result<(
     }
     let was = read(home);
     let since = was.as_ref().map_or(now, |f| f.since);
-    let f = Failing { controller: controller.into(), status: "failing".into(), since, failures: is.failures, error: is.error.clone() };
+    let f = Failing { controller: controller.into(), since, failures: is.failures, error: is.error.clone() };
     if was.as_ref() == Some(&f) {
         return Ok(());
     }
     // whole at once: `ls` may be reading it
     let new: PathBuf = home.join(format!("{FILE}.new"));
     std::fs::write(&new, serde_json::to_vec(&f).map_err(|e| e.to_string())?).and_then(|()| std::fs::rename(&new, &path)).map_err(failed)
+}
+
+/// As `ls --json` has it: in an agent's fields, for who takes each in that list for an agent
+pub fn as_agent(f: Failing) -> Agent {
+    Agent { name: f.controller, status: "failing".into(), activity: "failing".into(), note: f.error, since: Some(f.since), ..Agent::default() }
 }
 
 /// As `ls` has it. The time is this machine's, with the day if that isn't today
@@ -86,7 +89,7 @@ mod tests {
 
     #[test]
     fn a_failure_of_another_day_has_its_date() {
-        let f = |since| describe(&Failing { controller: "controller".into(), status: "failing".into(), since, failures: 1, error: "gone".into() });
+        let f = |since| describe(&Failing { controller: "controller".into(), since, failures: 1, error: "gone".into() });
         assert!(f(1_000_000_000).starts_with("controller: failing since 2001-09-"), "{}", f(1_000_000_000));
         let now = chrono::Local::now();
         assert_eq!(f(now.timestamp() as u64), format!("controller: failing since {}: gone", now.format("%H:%M")));

@@ -25,11 +25,11 @@ mod oneshot;
 mod ticket;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use ntwk_agents::{Agent, App, ControllerOptions, Options, Runner, RunnerOptions, Start, UNLISTED};
+use ntwk_agents::{Agent, App, ControllerOptions, Options, Runner, RunnerOptions, Standing, Start, UNLISTED};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 const USAGE: &str = "usage: ntwk-agents runner [--name <name>] [--workspaces <dir>] [--socket <path>]
@@ -180,8 +180,30 @@ fn failing_controllers() -> Vec<failing::Failing> {
 async fn controller(options: ControllerOptions, as_coordinator: bool, give_up: u32) -> Result<(), String> {
     let name = CONTROLLERS[as_coordinator as usize];
     let home = home(name);
+    match run_controller(options, as_coordinator, give_up, name, &home).await {
+        Ok(None) => Ok(()),
+        Ok(Some(why)) => Err(why),
+        // there's no controller to ask how it stands, when its node doesn't start, say. If that's because another
+        // has this home, that one puts it right within a second
+        Err(e) => {
+            note_standing(&home, name, &Standing { works: false, failures: 1, error: e.clone() });
+            Err(e)
+        }
+    }
+}
+
+/// Have `ls` tell how a controller stands
+fn note_standing(home: &Path, name: &str, is: &Standing) {
+    if let Err(e) = failing::write(home, name, now(), is) {
+        eprintln!("ntwk-agents controller: `ls` can't tell how it stands: {e}");
+    }
+}
+
+/// Run it until ctrl-c (none), or until it gives up: why, which `ls` has by then. An error: the app didn't start, or
+/// has stopped
+async fn run_controller(options: ControllerOptions, as_coordinator: bool, give_up: u32, name: &str, home: &Path) -> Result<Option<String>, String> {
     // unlisted: a command that finds only this up should say that no runner is
-    let app = App::run(Options { controller: Some(options), as_coordinator, ..Options::new(&home, UNLISTED.to_string()) }).await?;
+    let app = App::run(Options { controller: Some(options), as_coordinator, ..Options::new(home, UNLISTED.to_string()) }).await?;
     println!("ntwk-agents controller: for the agents that {} started", &app.writer()[..16]);
     println!("  data in {}; ctrl-c to stop", home.display());
     let over = async {
@@ -192,19 +214,17 @@ async fn controller(options: ControllerOptions, as_coordinator: bool, give_up: u
             misses = if app.core().await.is_ok() { 0 } else { misses + 1 };
             // no answer: it's being started again
             let Ok(is) = app.controller_standing().await else { continue };
-            if let Err(e) = failing::write(&home, name, now(), &is) {
-                eprintln!("ntwk-agents controller: `ls` can't tell how it stands: {e}");
-            }
+            note_standing(home, name, &is);
             if is.failures >= give_up {
-                return format!("the controller gives up, as it failed {} times in a row: {}", is.failures, is.error);
+                return Ok(Some(format!("the controller gives up, as it failed {} times in a row: {}", is.failures, is.error)));
             }
         }
-        "the app has stopped".to_string()
+        Err("the app has stopped".to_string())
     };
     tokio::select! {
-        r = tokio::signal::ctrl_c() => r.map_err(|e| e.to_string()),
+        r = tokio::signal::ctrl_c() => r.map(|()| None).map_err(|e| e.to_string()),
         // whoever keeps it up can start it again
-        why = over => Err(why),
+        r = over => r,
     }
 }
 

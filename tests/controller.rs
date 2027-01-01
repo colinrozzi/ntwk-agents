@@ -329,10 +329,13 @@ async fn a_controller_that_loses_ntwk_tickets_says_so_in_ls_and_exits() {
     let all = json().await;
     let [agent, failing] = &all[..] else { panic!("{all:#?}") };
     assert_eq!(agent["id"], a.id.as_str(), "the agents are as ever");
-    assert_eq!((&failing["controller"], &failing["status"]), (&"controller".into(), &"failing".into()));
+    // in an agent's fields, for who reads each as an agent
+    let fields = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    assert_eq!(fields(failing), fields(agent));
+    assert_eq!(["name", "status", "activity", "id"].map(|f| failing[f].as_str().unwrap()), ["controller", "failing", "failing", ""]);
     let since = failing["since"].as_u64().unwrap();
     assert!(since >= before && since < before + 300, "{failing}");
-    let error = failing["error"].as_str().unwrap();
+    let error = failing["note"].as_str().unwrap();
     assert!(error.contains("ntwk-tickets") && error.contains("No such file"), "{error}");
     let table = finish(w.agents("controller", &["ls", "--timeout", "300"])).await;
     let line = table.lines().next().unwrap();
@@ -350,6 +353,29 @@ async fn a_controller_that_loses_ntwk_tickets_says_so_in_ls_and_exits() {
     let (_again, _) = w.controller_with(&link, &["--give-up", "2"]);
     w.until_agent("idler", "is cleaned up", |a| a.clean == "done").await;
     w.until("`ls` has only the agent", async || Some(json().await).filter(|all| all.len() == 1)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_controller_whose_node_doesnt_start_says_so_in_ls() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = dir.path().join("home/node");
+    std::fs::create_dir_all(&node).unwrap();
+    std::fs::write(node.join("log"), [0xff, 0xfe, 0xff]).unwrap();
+    let run = |args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_ntwk-agents"));
+        c.args(args).env("NTWK_AGENTS_HOME", dir.path().join("home")).env("NTWK_KEYS", dir.path().join("keys")).env("NTWK_PEERS", dir.path().join("peers"));
+        c.stdin(Stdio::null()).output().unwrap()
+    };
+    let o = run(&["controller"]);
+    assert_eq!(o.status.code(), Some(1), "{o:?}");
+    let why = String::from_utf8_lossy(&o.stderr).trim().trim_start_matches("ntwk-agents: ").to_string();
+    // a command has a home of its own, so `ls` works
+    let o = run(&["ls", "--json", "--timeout", "300"]);
+    let all: Vec<Value> = serde_json::from_slice(&o.stdout).unwrap_or_else(|e| panic!("{e}: {o:?}"));
+    assert_eq!(all.len(), 1, "{all:#?}");
+    assert_eq!((all[0]["name"].as_str(), all[0]["status"].as_str()), (Some("controller"), Some("failing")));
+    let note = all[0]["note"].as_str().unwrap();
+    assert!(note.contains("ntwk-node") && why.contains(note), "{note}\n{why}");
 }
 
 #[test]
