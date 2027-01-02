@@ -372,22 +372,25 @@ async fn a_controller_that_loses_ntwk_tickets_says_so_in_ls_and_exits() {
 async fn a_controller_whose_ntwk_tickets_warns_goes_by_its_exit_code() {
     let w = World::new("warned").await;
     let warning = "this home hasn't caught up with the other nodes: this goes by what's here so far, which may be old";
-    let (warns, refuse) = (w.at("warns"), w.at("refuse"));
-    let script = format!("#!/bin/sh\necho \"ntwk-tickets: {warning}\" >&2\n[ ! -e '{}' ] || {{ echo 'ntwk-tickets: not today' >&2; exit 1; }}\nexec '{}' \"$@\"\n", refuse.display(), tickets_bin().display());
+    let (warns, alone) = (w.at("warns"), w.at("alone"));
+    let script = format!("#!/bin/sh\necho \"ntwk-tickets: {warning}\" >&2\n[ ! -e '{}' ] || {{ echo 'ntwk-tickets: no other node is up here' >&2; exit 3; }}\nexec '{}' \"$@\"\n", alone.display(), tickets_bin().display());
     std::fs::write(&warns, script).unwrap();
     std::fs::set_permissions(&warns, std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::fs::write(&refuse, "").unwrap();
+    std::fs::write(&alone, "").unwrap();
     let (idler, _) = w.work("idler", "says working\nfinish\nsays idle done", &[]).await;
     let (_, dirty_t) = w.work("dirty", "says working\necho x > notes.txt\nfinish\nsays idle done", &[]).await;
 
-    // one that fails is a failure, and why isn't the warning
+    // with no other node up it exits 3, and that's failing, as any but 0 is. Why isn't the warning
     let (_on, log) = w.controller_with(&warns, &[]);
     let text = w.until_logged(&log, "cleanup: failed (1 in a row)").await;
-    assert!(text.contains("it's tried again: ntwk-tickets ls: not today\n") && !text.contains(warning), "{text}");
+    assert!(text.contains("it's tried again: ntwk-tickets ls: no other node is up here\n") && !text.contains(warning), "{text}");
     assert_eq!(w.agent("idler").await.status, "running");
+    let table = finish(w.agents("controller", &["ls", "--timeout", "300"])).await;
+    let line = table.lines().next().unwrap();
+    assert!(line.starts_with("controller: failing since ") && line.ends_with("ntwk-tickets ls: no other node is up here"), "{table}");
 
     // one that only warns has done it: an agent is cleaned up, and a comment written, once
-    std::fs::remove_file(&refuse).unwrap();
+    std::fs::remove_file(&alone).unwrap();
     w.until_agent("idler", "is cleaned up", |a| a.clean == "done").await;
     let text = w.until_logged(&log, &format!("said on t-{} that", &dirty_t[..12])).await;
     assert_eq!(w.comments(&dirty_t).await.len(), 1);

@@ -90,6 +90,7 @@ pub fn program() -> OsString {
 
 /// Why a command failed, by what it said on stderr: the last it said as itself. Before that it may have warned, as
 /// that it hasn't caught up with the other nodes, and after it there may be its usage. (controller/src/ticket.rs has the same)
+/// If it warned and then crashed, or was killed, this is the warning: it said nothing of its end as itself
 fn why(said: &str) -> Option<&str> {
     let itself = said.lines().rev().find_map(|l| l.strip_prefix("ntwk-tickets: "));
     itself.or_else(|| said.lines().find(|l| !l.trim().is_empty()))
