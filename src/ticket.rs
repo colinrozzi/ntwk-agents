@@ -7,6 +7,8 @@
 //! reporter, owner (whose runner opened it) or assignee may set the last two, and a
 //! runner's key is only on its own machine. What the agent then says is signed by its runner.
 
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::time::Duration;
@@ -27,6 +29,8 @@ pub struct Tickets {
     until: Instant,
     /// what's written is signed by the coordinator
     as_coordinator: bool,
+    /// what they warned of so far: each is passed on once
+    warned: RefCell<BTreeSet<String>>,
 }
 
 /// The option that has ntwk-tickets sign as the coordinator
@@ -98,7 +102,7 @@ fn why(said: &str) -> Option<&str> {
 
 impl Tickets {
     pub fn new(timeout: Duration, as_coordinator: bool) -> Tickets {
-        Tickets { program: program(), until: Instant::now() + timeout, as_coordinator }
+        Tickets { program: program(), until: Instant::now() + timeout, as_coordinator, warned: RefCell::default() }
     }
 
     /// Run one of its commands: its stdout
@@ -111,10 +115,16 @@ impl Tickets {
                 _ => format!("{p}: {e}"),
             }
         })?;
+        let said = String::from_utf8_lossy(&out.stderr);
         if out.status.success() {
+            // it did it, but what it went by may be old, say
+            for l in said.lines().filter(|l| !l.trim().is_empty()) {
+                if self.warned.borrow_mut().insert(l.to_string()) {
+                    eprintln!("{l}");
+                }
+            }
             return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
         }
-        let said = String::from_utf8_lossy(&out.stderr);
         Err(format!("ntwk-tickets {command}: {}", why(&said).map_or(out.status.to_string(), String::from)))
     }
 

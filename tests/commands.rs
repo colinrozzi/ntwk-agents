@@ -558,7 +558,8 @@ const TICKET: &str = "3f9a2c3f9a2c3f9a2c3f9a2c3f9a2c3f9a2c3f9a2c3f9a2c3f9a2c3f9a
 
 /// An ntwk-tickets of the test's: it answers from files, and keeps what it was asked. Reading is
 /// what `ntwk-tickets show --json` and `projects --json` say; writing fails while there's a file
-/// `refuse`. Each says first that it hasn't caught up, as the real one may, whether or not it then does it
+/// `refuse`, or if that says which commands, only by those; and one that's in a file `hang` never ends. Each says
+/// first that it hasn't caught up, as the real one may, whether or not it then does it
 fn stand_in_tickets(w: &World, reporter: &str) -> String {
     let dir = w.at("tickets");
     std::fs::create_dir_all(&dir).unwrap();
@@ -572,7 +573,7 @@ fn stand_in_tickets(w: &World, reporter: &str) -> String {
     let projects = serde_json::json!([{"name": "ntwk", "id": "cd".repeat(32), "author": reporter, "members": [reporter], "tickets": 1, "here": true}]);
     std::fs::write(dir.join("projects"), projects.to_string()).unwrap();
     let script = format!(
-        "#!/bin/sh\ncd '{}'\nc=$1; shift 3\necho \"$c $*\" >> asked\necho \"ntwk-tickets: this home hasn't caught up with the other nodes: this goes by what's here so far, which may be old\" >&2\ncase $c in\nshow) cat ticket;;\nprojects) cat projects;;\n*) if [ -e refuse ]; then echo 'ntwk-tickets: not today' >&2; exit 1; fi;;\nesac\n",
+        "#!/bin/sh\ncd '{}'\nc=$1; shift 3\necho \"$c $*\" >> asked\necho \"ntwk-tickets: this home hasn't caught up with the other nodes: this goes by what's here so far, which may be old\" >&2\ncase $c in\nshow) cat ticket;;\nprojects) cat projects;;\n*) if [ -e hang ] && grep -qx $c hang; then exec sleep 100; fi; if [ -e refuse ] && {{ [ ! -s refuse ] || grep -qx $c refuse; }}; then echo 'ntwk-tickets: not today' >&2; exit 1; fi;;\nesac\n",
         dir.display()
     );
     let path = dir.join("tickets.sh");
@@ -633,12 +634,39 @@ async fn a_ticket_is_handed_to_an_agent_and_each_names_the_other() {
     std::fs::write(w.at("tickets/projects"), members).unwrap();
     std::fs::write(w.at("tickets/refuse"), "").unwrap();
     let o = w.with_tickets(&tickets, &["work", "--host", "--ticket", "t-3f9a2c", "--name", "second", &repo]).await;
-    assert_eq!(o.status.code(), Some(1), "{o:?}");
+    assert_eq!(o.status.code(), Some(4), "{o:?}");
     assert!(w.has(session(&out(&o))), "it's running, and how to attach was said");
     let agents = w.json("ls").await;
     let id = agents.iter().find(|a| a["name"] == "second").unwrap()["id"].as_str().unwrap();
     assert!(err(&o).contains("not today") && err(&o).contains(&format!("  ntwk-tickets link t-3f9a2c3f9a2c agent:{id}\n  ntwk-tickets status")), "{o:?}");
-    assert_eq!(w.asked(), ["show --json t-3f9a2c".to_string(), "projects --json".to_string(), format!("link t-3f9a2c3f9a2c agent:{id}")]);
+    assert_eq!(err(&o).matches("hasn't caught up").count(), 1, "what it warned of is passed on, once: {o:?}");
+    assert_eq!(w.asked()[2..], [format!("link t-3f9a2c3f9a2c agent:{id}"), "status t-3f9a2c3f9a2c in-progress".to_string(), format!("assign t-3f9a2c3f9a2c {runner}")]);
+}
+
+/// Once the agent runs, what fails is only its ticket: the rest of that is written all the same, and the command says
+/// that it runs and what's left, so that no one asks for it again
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_ticket_that_cannot_all_be_written_has_its_agent_all_the_same() {
+    let w = World::new("half");
+    let r = w.runner().await;
+    let tickets = stand_in_tickets(&w, r.key());
+    let runner = w.json("runners").await[0]["key"].as_str().unwrap().to_string();
+    let repo = repo(&w.at("src/one"));
+    std::fs::write(w.at("tickets/refuse"), "link\n").unwrap();
+    let o = w.with_tickets(&tickets, &["work", "--host", "--ticket", "t-3f9a2c", "--name", "fixer", &repo]).await;
+    assert_eq!(o.status.code(), Some(4), "{o:?}");
+    let a = w.json("ls").await.remove(0);
+    assert_eq!(a["status"], "running");
+    let link = format!("link t-3f9a2c3f9a2c agent:{}", a["id"].as_str().unwrap());
+    assert!(err(&o).contains("fixer was started and runs, so don't ask for it again") && err(&o).ends_with(&format!("Still to run:\n  ntwk-tickets {link}")), "{o:?}");
+    assert_eq!(w.asked()[3..], [link, "status t-3f9a2c3f9a2c in-progress".to_string(), format!("assign t-3f9a2c3f9a2c {runner}")]);
+
+    // nor if it takes too long: what's left is then that one, and all after it
+    std::fs::remove_file(w.at("tickets/refuse")).unwrap();
+    std::fs::write(w.at("tickets/hang"), "status\n").unwrap();
+    let o = w.with_tickets(&tickets, &["work", "--timeout", "30", "--host", "--ticket", "t-3f9a2c", "--name", "second", &repo]).await;
+    assert_eq!(o.status.code(), Some(4), "{o:?}");
+    assert!(err(&o).contains("timed out after 30s: second was started and runs") && err(&o).ends_with(&format!("  ntwk-tickets status t-3f9a2c3f9a2c in-progress\n  ntwk-tickets assign t-3f9a2c3f9a2c {runner}")), "{o:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -663,7 +691,7 @@ async fn a_ticket_that_cannot_be_handed_over_starts_no_agent() {
     std::fs::write(w.at("tickets/refuse"), "").unwrap();
     let o = w.with_tickets(&tickets, &work).await;
     assert_eq!(o.status.code(), Some(1));
-    assert!(err(&o).contains("ntwk-tickets project: not today") && !err(&o).contains("caught up"), "{o:?}");
+    assert!(err(&o).lines().last().unwrap().ends_with("ntwk-tickets project: not today"), "{o:?}");
     assert!(w.json("ls").await.is_empty());
 
     // one a runner of mine opened is mine to hand over: this gets as far as the agent's start

@@ -34,7 +34,8 @@ ntwk-agents runner status [--json]                              # how this machi
 - Each is a process that exits once a runner has acted on it. `work` waits until the agent is running, and prints its
   `tmux attach` line; or until it has ended, and says why. `stop` waits until it has ended and its workspace is removed, or kept.
 - `--timeout <seconds>` (60) bounds the whole command. Exit status: 0 done; 1 it failed (the agent
-  ended with anything but `exited 0`, no such agent); 2 wrong arguments; 124
+  ended with anything but `exited 0`, no such agent); 2 wrong arguments; 4 the agent was started and runs, but its
+  ticket couldn't be written, or not in time: asking again would start another, and stderr has the commands still to run; 124
   timed out. The answer is on stdout, everything else on stderr.
 - Options go anywhere before a `--`.
 - `--as coordinator`, on any of them, has the agent that coordinates the others for you sign, not you:
@@ -134,8 +135,10 @@ each other: this runs the `ntwk-tickets` on your PATH (or `$NTWK_TICKETS`), as y
 3. It starts the agent, whose start says `for <ticket id>`. That's part of its start, so it can't
    change; `ls` shows it, and in `ls --json` it's `for`.
 4. Once it's running, it links `agent:<id>` on the ticket, makes it `in-progress` and assigns the
-   runner's key. An agent that didn't start leaves the ticket as it was. If the ticket can't be
-   written, the agent stays, and stderr has the commands still to run.
+   runner's key. An agent that didn't start leaves the ticket as it was. Each of the three is tried, also if one before it
+   failed. If any did, the agent stays, stderr has the commands still to run, and it exits 4.
+
+What `ntwk-tickets` warned of when it did what it was asked, as that it may be behind, is passed on, each thing once.
 
 **Who signs.** Those three are the handing over, which you do, so they're signed by you: a ticket
 takes a status or an assignee only from its reporter, its owner (whose runner opened it) or its assignee

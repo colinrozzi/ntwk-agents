@@ -5,22 +5,25 @@
 //! runner has acted on it. stdout is the answer (a table or JSON, an attach line, why it ended),
 //! stderr is everything else.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::process::ExitCode;
 use std::time::Duration;
 
 use ntwk_agents::target::{At, Target};
 use ntwk_agents::{Agent, App, Options, Runner, Start, UNLISTED};
 
-use crate::ticket::Tickets;
+use crate::ticket::{Tickets, Write};
 use crate::{failing, failing_controllers, home, spares, status, there, CONTROLLERS, USAGE};
 
 pub const COMMANDS: [&str; 5] = ["runners", "ls", "work", "resume", "stop"];
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Asked wrongly, and timed out (as timeout(1) says it)
+/// It failed; it was asked wrongly; the agent runs, but its ticket wasn't all written, so asking again would start another; and timed out
+/// before that (as timeout(1) says it)
+const FAILED: u8 = 1;
 const MISUSED: u8 = 2;
+const STARTED: u8 = 4;
 const TIMED_OUT: u8 = 124;
 
 /// How often the app is asked again while waiting
@@ -152,15 +155,17 @@ pub async fn main(command: &str, args: &[&str]) -> ExitCode {
         }
     };
     let waiting = RefCell::new("starting up".to_string());
-    match tokio::time::timeout(args.timeout, run(command, &args, &waiting)).await {
+    let started = Cell::new(false);
+    let failed = |code| ExitCode::from(if started.get() { STARTED } else { code });
+    match tokio::time::timeout(args.timeout, run(command, &args, &waiting, &started)).await {
         Ok(Ok(())) => ExitCode::SUCCESS,
         Ok(Err(e)) => {
             eprintln!("ntwk-agents: {e}");
-            ExitCode::FAILURE
+            failed(FAILED)
         }
         Err(_) => {
             eprintln!("ntwk-agents: timed out after {}s: {}", args.timeout.as_secs(), waiting.borrow());
-            ExitCode::from(TIMED_OUT)
+            failed(TIMED_OUT)
         }
     }
 }
@@ -228,7 +233,8 @@ async fn agents_on(key: &str, sync: &str) -> Result<Vec<Agent>, String> {
     Err("it doesn't answer".to_string())
 }
 
-async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<(), String> {
+/// `waiting`: what it's at; `started`: whether an agent runs, and only its ticket is still to be written
+async fn run(command: &str, args: &Args, waiting: &RefCell<String>, started: &Cell<bool>) -> Result<(), String> {
     let now = |what: String| *waiting.borrow_mut() = what;
     let tickets = Tickets::new(args.timeout, args.as_coordinator);
     let ticket = match &args.ticket {
@@ -309,13 +315,24 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<()
             }
             // only now, so a ticket never says an agent has it that didn't start
             let writes = ticket.map(|t| t.handing_over(&id, &runner, args.as_coordinator)).unwrap_or_default();
+            let left = |writes: &[&Write]| {
+                let them: Vec<String> = writes.iter().map(|w| format!("  {w}")).collect();
+                format!("{name} was started and runs, so don't ask for it again. But the ticket doesn't say all of it. Still to run:\n{}", them.join("\n"))
+            };
+            // one that fails doesn't keep the others from being written
+            started.set(!writes.is_empty());
+            let (mut unwritten, mut why) = (Vec::new(), Vec::new());
             for (i, w) in writes.iter().enumerate() {
-                let left: Vec<String> = writes[i..].iter().map(|w| format!("  {w}")).collect();
-                let left = format!("{name} was started, but the ticket doesn't say all of it. Still to run:\n{}", left.join("\n"));
-                now(left.clone());
-                tickets.write(w).await.map_err(|e| format!("{e}\n{left}"))?;
+                now(left(&unwritten.iter().copied().chain(&writes[i..]).collect::<Vec<_>>()));
+                if let Err(e) = tickets.write(w).await {
+                    unwritten.push(w);
+                    why.push(e);
+                }
             }
-            Ok(())
+            if unwritten.is_empty() {
+                return Ok(());
+            }
+            Err(format!("{}\n{}", why.join("\n"), left(&unwritten)))
         }
     }
 }
