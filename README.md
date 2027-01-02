@@ -122,9 +122,11 @@ ntwk-agents work --ticket t-3f9a2c ntwk@main "mind the tests"
 hands a ticket of ntwk-tickets (tickets on ntwk, not public yet) to an agent. The apps don't talk to
 each other: this runs the `ntwk-tickets` on your PATH (or `$NTWK_TICKETS`), as you.
 
-1. It reads the ticket (`show --json`). The agent's first message is its title, body and comments,
-   then the prompt, then how to report back. tmux takes 16K of command, so a longer ticket is cut to
-   fit, and the message says how to read the rest.
+1. It reads the ticket (`show --json`). The agent's first message is its title, how its plan stands if it
+   has one (its id, the repos it's for, and `approve`, `changes`, `ask` or not reviewed yet), the last plan's reviews,
+   its body, that plan, and the comments; then the prompt, then how to report back. tmux takes 16K of command, so a longer
+   ticket is cut to fit, and the message says how to read the rest. The reviews are before the body and the plan so that
+   what's cut isn't what to change in the plan. An ntwk-tickets from before plans shows none, and all else is the same.
 2. It adds the runner's key to the ticket's project, if it isn't a member, and says so. A runner has
    to be one to write there. This does it, rather than ask you to, as you're the one who may, and
    giving that runner the ticket is what you've just asked for; your runners' machines sync your
