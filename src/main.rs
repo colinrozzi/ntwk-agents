@@ -69,7 +69,8 @@ const USAGE: &str = "usage: ntwk-agents <command>: one of these, which waits unt
        each with [--as coordinator]: signed by the agent that coordinates the others for you, with
        a key of its own; only whoever started an agent stops it
        and with [--timeout <seconds>] (60). <name> may also be an agent's session, or the start of its
-       id. Exits 0 when done, 1 if it failed, 2 if it was asked wrongly, 124 if it timed out";
+       id. Exits 0 when done, 1 if it failed, 2 if it was asked wrongly, 4 if the agent runs but its
+       ticket doesn't say so yet (don't ask again: stderr has what's left to run), 124 if it timed out";
 
 fn home(front: &str) -> PathBuf {
     if let Some(h) = std::env::var_os("NTWK_AGENTS_HOME") {
