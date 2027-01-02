@@ -59,6 +59,8 @@ struct State {
     queue: Vec<String>,
     /// agents whose ticket says that their workspace was kept
     told: BTreeSet<String>,
+    /// what ntwk-tickets last said beside an answer, so as to log it once
+    said: String,
     /// what was last logged of each agent that's left alone, so as to say it once
     left: BTreeMap<String, String>,
 }
@@ -133,8 +135,8 @@ fn call(f: &str, args: Vec<Value>) -> Result<Value, String> {
     }
 }
 
-/// Run one of ntwk-tickets' commands: what it prints. What it says besides is an error too: that it couldn't
-/// catch up with the other nodes, so what it prints may no longer be so
+/// Run one of ntwk-tickets' commands: what it prints. Whether it did it is its exit code's to say. What it says
+/// besides, as that it hasn't caught up with the other nodes, is logged (controller.pact says why that's enough)
 fn tickets(command: &str, args: &[&str]) -> Result<String, String> {
     let program = STATE.with(|st| st.tickets.clone());
     let patience = PATIENCE.to_string();
@@ -173,11 +175,18 @@ fn tickets(command: &str, args: &[&str]) -> Result<String, String> {
         _ => -1,
     };
     let said = bytes(field(&out, "stderr"));
-    match said.lines().find(|l| !l.trim().is_empty()) {
-        Some(why) => Err(format!("ntwk-tickets {}: {}", command, why.trim_start_matches("ntwk-tickets: "))),
-        None if code != 0 => Err(format!("ntwk-tickets {}: exit {}", command, code)),
-        None => Ok(bytes(field(&out, "stdout"))),
+    if code != 0 {
+        return Err(match ticket::why(&said) {
+            Some(why) => format!("ntwk-tickets {}: {}", command, why),
+            None => format!("ntwk-tickets {}: exit {}", command, code),
+        });
     }
+    // it may say the same with every command, for days
+    let said = said.trim();
+    if STATE.with_mut(|st| core::mem::replace(&mut st.said, said.to_string())) != said && !said.is_empty() {
+        log(format!("ntwk-tickets {} did it, and said: {}", command, said));
+    }
+    Ok(bytes(field(&out, "stdout")))
 }
 
 // ── cleanup ─────────────────────────────────────────────────────────────────

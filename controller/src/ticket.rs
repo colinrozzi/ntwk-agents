@@ -12,6 +12,13 @@ fn json(printed: &str) -> Result<Value, String> {
     serde_json::from_str(printed).map_err(|e| format!("ntwk-tickets printed something else than expected: {}", e))
 }
 
+/// Why a command failed, by what it said on stderr: the last it said as itself. Before that it may have warned, as
+/// that it hasn't caught up with the other nodes, and after it there may be its usage. (src/ticket.rs has the same)
+pub fn why(said: &str) -> Option<&str> {
+    let itself = said.lines().rev().find_map(|l| l.strip_prefix("ntwk-tickets: "));
+    itself.or_else(|| said.lines().find(|l| !l.trim().is_empty()))
+}
+
 fn text(v: &Value, name: &str) -> String {
     v[name].as_str().unwrap_or("").to_string()
 }
