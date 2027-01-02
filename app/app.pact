@@ -11,6 +11,9 @@
 // new node means a new core, and a new core a new runner or controller. If it can't, or has too often, it panics:
 // without one of them it isn't the app, and whoever keeps it up can start it afresh. It passes its
 // host's peer calls to whichever core is running, and its ticks to the runner or the controller too.
+//
+// As a runner or a controller, it has in <home>/status how it stands: when it was up, what last went wrong, and what it last
+// did (src/status.rs). Its host locks <home>/lock before it starts this: the home is found by that.
 
 variant spawn-failure {
     bad-manifest(string),
@@ -44,9 +47,28 @@ record standing {
     failures: u32,
     // why, the last time
     error: string,
+    // what it last did, or ""
+    last: string,
+}
+
+variant filesystem-error {
+    not-found(string),
+    permission-denied(string),
+    already-exists(string),
+    not-a-directory(string),
+    is-a-directory(string),
+    invalid-path(string),
+    io-error(string),
 }
 
 imports {
+    // for <home>/status: src/status.rs
+    theater:simple/filesystem {
+        read-file: func(path: string) -> result<list<u8>, filesystem-error>,
+        exists: func(path: string) -> result<bool, filesystem-error>,
+        create-dir: func(path: string) -> result<_, filesystem-error>,
+        write-file: func(path: string, content: list<u8>) -> result<_, filesystem-error>,
+    }
     theater:simple/self {
         log: func(msg: string),
         self: func() -> string,

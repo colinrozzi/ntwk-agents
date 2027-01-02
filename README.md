@@ -12,7 +12,7 @@ Status: a first version. Agents run in tmux, on runners of yours: as local proce
 ```sh
 git clone https://github.com/colinrozzi/ntwk-agents && cd ntwk-agents
 ./build.sh                          # needs nix, nothing else (see Building)
-target/release/ntwk-agents runner   # on a machine to run agents: leave it running
+target/release/ntwk-agents runner start   # on a machine to run agents: leave it running
                                     #   (--workspaces <dir>: where agents' workspaces go;
                                     #   --socket <path>: tmux's, see Attaching)
 ```
@@ -28,6 +28,7 @@ ntwk-agents ls [--json]                                         # your agents, a
 ntwk-agents stop theater                                        # stop it, and remove its workspace, unless that loses work
 ntwk-agents resume theater                                      # go on with one that crashed
 ntwk-agents runners [--json]
+ntwk-agents runner status [--json]                              # how this machine's runner stands; see below
 ```
 
 - Each is a process that exits once a runner has acted on it. `work` waits until the agent is running, and prints its
@@ -88,6 +89,30 @@ committed, or commits that no other branch and no remote has, they're kept, and 
 again once it's pushed, as `stop` cleans an agent that has ended too. `stop --force` removes them anyway. It wants
 the one agent that ever had the name; else name it by its session or id.
 
+### runner status
+
+```console
+$ ntwk-agents runner status
+nixos: up since 09:12
+  last error, over 11:40: 8b307a55 running: ...
+  2 agents:
+  1a2b3c4d5e6f  builder-3f9a2c   claude-code ntwk in a container as builder ...  working; tmux attach -t builder-3f9a2c-1a2b3c
+$ ntwk-agents controller status
+controller: up since 2027-01-01 09:12
+  last did, 11:02: cleanup: cleaning fixer-1a2b3c's workspace, unless that loses work: 8b307a55 made its ticket t-3f9a2c3f9a2c done
+```
+
+say whether this machine's runner or [controller](#the-controller) is up, since when, and the last thing that went wrong: `failing since`
+while it's so, and `last error, over` after. A runner's has its agents that haven't ended, and a controller's what it did last.
+`--as coordinator` asks for that one's controller, and `--json` gives each field.
+
+- It exits 0 if it's up and nothing is wrong, and 1 if not, so a script or a monitor can ask. A runner is asked for its agents, so one
+  that hangs is found out: `it doesn't answer`, and `"answers": false`. A controller can't be asked, and one that hangs looks up.
+- **Up** is that its home (`~/.local/share/ntwk-agents/runner`, or `controller`, or `$NTWK_AGENTS_HOME`) is locked, which a
+  [keeper](https://github.com/colinrozzi/keeper) that runs it does too. So it makes no difference who keeps it up. The rest is in files there, in `status/`, and only about this machine.
+- An agent that couldn't start isn't an error of its runner's: `ls` has why it ended.
+- **There's no `stop`:** what keeps it up stops it (`systemctl --user stop`, a keeper), or ctrl-c. Its agents go on without it.
+
 ### From a ticket
 
 ```sh
@@ -142,9 +167,9 @@ started them stops them.
 ### The controller
 
 ```sh
-ntwk-agents controller                      # leave it running: on any machine with your ntwk-tickets, and one is enough
-ntwk-agents controller --cleanup off        # the same, with the rule off
-ntwk-agents controller --as coordinator     # for the agents the coordinator started
+ntwk-agents controller start                     # leave it running: on any machine with your ntwk-tickets, and one is enough
+ntwk-agents controller start --cleanup off       # the same, with the rule off
+ntwk-agents controller start --as coordinator    # for the agents the coordinator started
 ```
 
 does what follows from an event, by rules ([docs/controllers.md](docs/controllers.md)). There's one, `cleanup`: **when a
@@ -178,7 +203,7 @@ ntwk-agents-controller`, and off with `disable --now`, or for this rule alone wi
 
 ```ini
 [Service]
-ExecStart=%h/.local/bin/ntwk-agents controller
+ExecStart=%h/.local/bin/ntwk-agents controller start
 # it has to find ntwk-tickets
 Environment=NTWK_TICKETS=%h/.local/bin/ntwk-tickets
 # it exits when it can't do its job
@@ -415,7 +440,7 @@ home is, for its [kinds](#kinds) and [runner.toml](#containers), and then needs 
 and the app's home in it (your home, as a rule), since a handler has one path. The app hands on less: to its node its store,
 to the runner what its manifest names, and to its core none. A controller is set up with `ntwk:agents/app.setup-as-controller`, in a home
 of its own, granted running ntwk-tickets, and no runner's programs; its host is to ask `ntwk:agents/app.controller-standing`, and
-tell someone when it's failing, as this binary does (src/main.rs), for the app itself only logs it. Each has to be granted the keys `ntwk-node-*` beside yours and the runner's: its node makes one
+tell someone when it's failing, as this binary does (src/main.rs), for the app itself only logs it, and has it in `<home>/status` for `controller status`. Each has to be granted the keys `ntwk-node-*` beside yours and the runner's: its node makes one
 for itself (ntwk's docs/NODE-KEYS.md), and doesn't start without that. A host locks the app's home (`<home>/lock`),
 as this binary does, lists where the app syncs in `$NTWK_PEERS/agents`, and calls its
 `ntwk:agents/peers.add-peer` and `tick` (ntwk-syncer's `discover` does both).
@@ -466,10 +491,11 @@ runner/  the runner: reconciles the agents that name it with its tmux sessions, 
          removes workspaces, src/kind.rs reads kinds,
          and src/container.rs makes, runs in and removes an agent's container
 controller/  the controller: what follows from an event, by rules
-app/     the root actor: the tree above, and restarts; it dies if it gives up on a child
+app/     the root actor: the tree above, and restarts; it dies if it gives up on a child. src/status.rs: what it leaves
+         in its home of how it stands
 src/     the host: runtime.rs (the runtime and the root), lib.rs (App), main.rs (runner, controller),
          oneshot.rs (one command at a time), ticket.rs (`work --ticket`),
-         failing.rs (what a controller that can't do its job leaves for `ls`)
+         failing.rs (what a controller that can't do its job leaves for `ls`), status.rs (`runner status`, `controller status`)
 tests/   agents.rs: a front end and a runner, with real tmux on a socket of the test's own;
          rules.rs: what counts, whoever wrote it, in any order;
          activity.rs: what agents say they're doing;

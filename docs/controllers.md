@@ -56,7 +56,7 @@ Colin, 2027-01-01: "lets just do the cleanup for right now".
 
 1. The rules actor, with one rule, cleanup: when a ticket goes to done, the agent it was given to is stopped, and its
    workspace cleaned. It reads the tickets ntwk. It needs nothing of a change, so PRs aren't linked to agents for now, and
-   the git ntwk isn't needed. *Built: [controller/](../controller/controller.pact), `ntwk-agents controller`.*
+   the git ntwk isn't needed. *Built: [controller/](../controller/controller.pact), `ntwk-agents controller start`.*
 
 Later, and not scoped yet: the coordinator and agents waiting on the git ntwk
 ([git-ntwk](https://github.com/colinrozzi/git-ntwk), the changes ntwk of this design) instead of polling GitHub, and a rule

@@ -1,13 +1,14 @@
 //! `ntwk-agents`: start and manage coding agents on ntwk. The runtime and what runs in it:
 //! src/runtime.rs.
 //!
-//!   ntwk-agents runner [--name <name>] [--workspaces <dir>] [--socket <path>]
+//!   ntwk-agents runner start [--name <name>] [--workspaces <dir>] [--socket <path>]
 //!                                         run the agents started on this runner, in tmux; their
 //!                                         workspaces go in <dir>, else beside their repos, in .agents
-//!   ntwk-agents controller [--cleanup on|off] [--as coordinator] [--give-up <failures>]
+//!   ntwk-agents controller start [--cleanup on|off] [--as coordinator] [--give-up <failures>]
 //!                                         do what follows from an event, by rules: an agent whose ticket is done is
 //!                                         stopped, and its workspace cleaned. If it can't, `ls` says so, and it
 //!                                         ends after a while (failing.rs)
+//!   ntwk-agents runner status              how this machine's stands, and `controller status` (status.rs)
 //!   ntwk-agents <command> ...             do one thing, and exit once a runner has (oneshot.rs)
 //!
 //! Each keeps its node in `$NTWK_AGENTS_HOME`, or `~/.local/share/ntwk-agents/<runner|controller>`. A home
@@ -20,6 +21,7 @@
 
 mod failing;
 mod oneshot;
+mod status;
 mod ticket;
 
 use std::path::{Path, PathBuf};
@@ -36,13 +38,17 @@ const USAGE: &str = "usage: ntwk-agents <command>: one of these, which waits unt
                                              (--force: also then)
          resume <name>                       go on with one that crashed: the first time its runner does it
          runners [--json]
-       or, to leave running:
-         runner [--name <name>] [--workspaces <dir>] [--socket <path>]
+         runner status [--json]              this machine's runner: whether it's up, since when, its agents, and its last
+                                             error. Exits 0 if it's up and nothing is wrong, else 1
+         controller status [--as coordinator] [--json]
+                                             the same of its controller, with what it did last
+       or, to leave running (there's no stop: that's for what keeps it up, or ctrl-c):
+         runner start [--name <name>] [--workspaces <dir>] [--socket <path>]
                                              run the agents started on this machine.
                                              --socket: tmux's, else $XDG_RUNTIME_DIR/tmux-<uid>/default.
                                              Where repos are, and what containers are made with:
                                              ~/.config/ntwk-agents/runner.toml
-         controller [--cleanup on|off] [--as coordinator] [--give-up <failures>]
+         controller start [--cleanup on|off] [--as coordinator] [--give-up <failures>]
                                              stop an agent once its ticket is done, and clean its
                                              workspace (kept, and said on the ticket, if that loses work);
                                              --cleanup off: doesn't (on); --as coordinator: for the agents
@@ -97,14 +103,15 @@ async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(|a| a.as_str()).collect();
     let r = match args.as_slice() {
-        ["runner", rest @ ..] => match runner_args(rest) {
+        ["runner", "start", rest @ ..] => match runner_args(rest) {
             Ok(options) => runner(options).await,
             Err(e) => Err(e),
         },
-        ["controller", rest @ ..] => match controller_args(rest) {
+        ["controller", "start", rest @ ..] => match controller_args(rest) {
             Ok((options, as_coordinator, give_up)) => controller(options, as_coordinator, give_up).await,
             Err(e) => Err(e),
         },
+        [service @ ("runner" | "controller"), rest @ ..] => return oneshot::service(service, rest).await,
         [command, rest @ ..] if oneshot::COMMANDS.contains(command) => return oneshot::main(command, rest).await,
         [] | ["help" | "--help" | "-h", ..] => {
             println!("{USAGE}");
@@ -131,7 +138,7 @@ async fn runner(options: RunnerOptions) -> Result<(), String> {
     let mut opts = Options::new(home("runner"), ntwk_syncer::free_address()?);
     opts.runner = Some(options);
     let app = App::run(opts).await?;
-    println!("ntwk-agents runner {name}: running the agents started on it, in tmux (`tmux ls`)");
+    println!("ntwk-agents: runner {name}: running the agents started on it, in tmux (`tmux ls`)");
     println!("  data in {}; ctrl-c to stop (its agents keep running)", home("runner").display());
     tokio::signal::ctrl_c().await.map_err(|e| e.to_string())?;
     println!();
@@ -189,7 +196,7 @@ async fn controller(options: ControllerOptions, as_coordinator: bool, give_up: u
 /// Have `ls` tell how a controller stands
 fn note_standing(home: &Path, name: &str, is: &Standing) {
     if let Err(e) = failing::write(home, name, oneshot::now(), is) {
-        eprintln!("ntwk-agents controller: `ls` can't tell how it stands: {e}");
+        eprintln!("ntwk-agents: controller: `ls` can't tell how it stands: {e}");
     }
 }
 
@@ -198,7 +205,7 @@ fn note_standing(home: &Path, name: &str, is: &Standing) {
 async fn run_controller(options: ControllerOptions, as_coordinator: bool, give_up: u32, name: &str, home: &Path) -> Result<Option<String>, String> {
     // unlisted: a command that finds only this up should say that no runner is
     let app = App::run(Options { controller: Some(options), as_coordinator, ..Options::new(home, UNLISTED.to_string()) }).await?;
-    println!("ntwk-agents controller: for the agents that {} started", &app.writer()[..16]);
+    println!("ntwk-agents: controller: for the agents that {} started", &app.writer()[..16]);
     println!("  data in {}; ctrl-c to stop", home.display());
     let over = async {
         // the root starts its actors again if they end: it's over only if it can't

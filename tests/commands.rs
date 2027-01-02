@@ -863,7 +863,7 @@ async fn the_runner_names_its_socket_and_finds_sessions_from_before_it_did() {
     let (own, before) = (run.join(format!("tmux-{uid}/default")), tmp.join(format!("tmux-{uid}/default")));
     let _servers = [ServerAt(own.clone()), ServerAt(before.clone())];
     let start = || {
-        let mut c = w.command(&["runner", "--name", "test"]);
+        let mut c = w.command(&["runner", "start", "--name", "test"]);
         c.env("NTWK_AGENTS_HOME", w.at("runner")).env("XDG_RUNTIME_DIR", &run).env("TMUX_TMPDIR", &tmp).env_remove("TMUX");
         Kill(c.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap())
     };
@@ -891,6 +891,109 @@ async fn the_runner_names_its_socket_and_finds_sessions_from_before_it_did() {
     assert_eq!(w.json("ls").await[0]["status"], "running", "it's found");
     assert_eq!(w.ok(&["stop", "sleeper"]).await, "ended: stopped; workspace removed");
     assert!(!has(&before), "and stopped there");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_runners_status_is_whether_its_up_its_agents_and_what_went_wrong() {
+    let w = World::new("status");
+
+    let as_runner = |args: &[&str]| {
+        let mut c = w.command(args);
+        c.env("NTWK_AGENTS_HOME", w.at("runner")).env("HOME", w.at(""));
+        c
+    };
+    let status = async |args: &[&str]| finish(as_runner(&[&["runner", "status", "--timeout", "300"][..], args].concat()).spawn().unwrap()).await;
+    let json = async || -> Value {
+        let o = status(&["--json"]).await;
+        serde_json::from_str(&out(&o)).unwrap_or_else(|e| panic!("{e}: {o:?}"))
+    };
+    let o = status(&[]).await;
+    assert_eq!((o.status.code(), out(&o).as_str()), (Some(1), "runner: not up"));
+    assert!(!w.at("runner/lock").exists());
+
+    let before = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let start = || {
+        let socket = w.at("tmux.sock");
+        Kill(as_runner(&["runner", "start", "--name", "box", "--socket", socket.to_str().unwrap()]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap())
+    };
+    let _server = ServerAt(w.at("tmux.sock"));
+    let until = async |what: &str, is: &dyn Fn(&Value) -> bool| {
+        for _ in 0..60 {
+            let s = json().await;
+            if is(&s) {
+                return s;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        panic!("never {what}: {}", json().await);
+    };
+    let r = start();
+    let s = until("up", &|s| s["up"] == true && s["agents"].is_array()).await;
+    assert!(s["name"] == "box" && s["failing"] == false && s["started"].as_u64().unwrap() >= before, "{s}");
+
+    let line = w.ok(&["work", "--host", "--name", "sleeper", &w.repo()]).await;
+    w.ok(&["work", "--host", "--name", "over", &w.repo()]).await;
+    w.ok(&["stop", "over"]).await;
+    let o = status(&[]).await;
+    let said = out(&o);
+    assert!(o.status.success() && said.starts_with("box: up since ") && said.contains("\n  1 agent:\n") && said.contains(" attach -t ") && !said.contains("over"), "{line}: {o:?}");
+
+    // one that hangs doesn't answer, whoever else here does
+    std::fs::create_dir(w.at("keys-b")).unwrap();
+    std::fs::copy(w.at("keys/ntwk-me.key"), w.at("keys-b/ntwk-me.key")).unwrap();
+    let other = w.runner_as("b", "keys-b").await;
+    let signal = |s: &str| assert!(Command::new("kill").args([s, &r.0.id().to_string()]).status().unwrap().success());
+    signal("-STOP");
+    let (o, j) = (status(&[]).await, json().await);
+    signal("-CONT");
+    assert!(o.status.code() == Some(1) && out(&o).starts_with("box: up since ") && out(&o).contains("\n  it doesn't answer"), "{o:?}");
+    assert!(j["up"] == true && j["answers"] == false && j["agents"].is_null(), "{j}");
+    until("answering", &|s| s["answers"] == true).await;
+    drop(other);
+
+    drop(r);
+    let s = json().await;
+    assert!(s["up"] == false && s["started"].is_u64() && s["agents"].is_null(), "{s}");
+    let o = status(&[]).await;
+    assert!(o.status.code() == Some(1) && out(&o).starts_with("box: not up (last started "), "{o:?}");
+
+    // one that can't start says why, until it does
+    let log = w.at("runner/node/log");
+    let good = std::fs::read(&log).unwrap();
+    std::fs::write(&log, [0xff, 0xfe, 0xff]).unwrap();
+    let mut r = start();
+    until("failing", &|s| s["failing"] == true).await;
+    for _ in 0..200 {
+        if r.0.try_wait().unwrap().is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let o = status(&[]).await;
+    let said = out(&o);
+    assert!(o.status.code() == Some(1) && said.starts_with("box: not up (") && said.contains("\n  failing since ") && said.contains("ntwk-node"), "{o:?}");
+    std::fs::write(&log, good).unwrap();
+    let _r = start();
+    until("well again", &|s| s["up"] == true && s["failing"] == false && s["agents"].is_array()).await;
+    let o = status(&[]).await;
+    assert!(o.status.success() && out(&o).contains("\n  last error, over ") && out(&o).contains("\n  1 agent:\n"), "{o:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_service_is_started_or_asked_how_it_is() {
+    let w = World::new("service");
+    for (args, says) in [
+        (&["runner"][..], "runner: start or status"),
+        (&["runner", "--name", "x"], "runner: start or status"),
+        (&["controller", "--cleanup", "off"], "controller: start or status"),
+        (&["controller", "stop"], "controller: there's no stop"),
+        (&["runner", "status", "--as", "coordinator"], "runner status has no option --as"),
+        (&["controller", "status", "x"], "controller status: it takes no words"),
+    ] {
+        let o = finish(w.command(args).spawn().unwrap()).await;
+        assert!(o.status.code() == Some(2) && err(&o).starts_with(&format!("ntwk-agents: {says}")) && err(&o).contains(&format!("ntwk-agents {} start", args[0])), "{args:?}: {o:?}");
+    }
+    assert!(!w.at("front").exists(), "and nothing was");
 }
 
 /// A tmux server at a path: gone however the test ends

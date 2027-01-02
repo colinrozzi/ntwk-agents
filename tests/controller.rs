@@ -172,7 +172,7 @@ impl World {
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let log = self.at(&format!("controller-{}.log", N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         let to = std::fs::File::create(&log).unwrap();
-        let mut c = self.agents("controller", &[&["controller"][..], args].concat());
+        let mut c = self.agents("controller", &[&["controller", "start"][..], args].concat());
         c.env("NTWK_TICKETS", tickets);
         (Kill(c.stdout(to.try_clone().unwrap()).stderr(to).spawn().unwrap()), log)
     }
@@ -251,6 +251,12 @@ async fn an_agent_that_makes_its_ticket_done_is_stopped_and_its_workspace_cleane
     w.go("finisher.go");
     let a = w.until_agent("finisher", "is cleaned up", |a| a.clean == "done").await;
     assert!(!Path::new(&a.workspace).exists());
+
+    // and its status says the last of it
+    let o = w.agents("controller", &["controller", "status", "--json"]).output().unwrap();
+    let s: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert!(o.status.success() && s["up"] == true && s["name"] == "controller" && s["failing"] == false && s["agents"].is_null(), "{s}");
+    assert!(s["last"].as_str().unwrap().starts_with(&format!("cleanup: cleaning {}'s workspace", finisher.session)), "{s}");
 
     // each thing it did is logged, with why
     let log = std::fs::read_to_string(&log).unwrap();
@@ -342,6 +348,10 @@ async fn a_controller_that_loses_ntwk_tickets_says_so_in_ls_and_exits() {
     let table = finish(w.agents("controller", &["ls", "--timeout", "300"])).await;
     let line = table.lines().next().unwrap();
     assert!(line.starts_with("controller: failing since ") && line.ends_with(error), "{table}");
+    // its status says the same, and that it's up as yet
+    let o = w.agents("controller", &["controller", "status"]).output().unwrap();
+    let said = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(o.status.code() == Some(1) && said.starts_with("controller: ") && said.contains(line.trim_start_matches("controller: ")), "{said}");
 
     // then it exits, as failed, and `ls` still says so
     let status = w.until("it has given up", async || c.0.try_wait().unwrap()).await;
@@ -368,7 +378,7 @@ async fn a_controller_whose_node_doesnt_start_says_so_in_ls() {
         c.args(args).env("NTWK_AGENTS_HOME", dir.path().join("home")).env("NTWK_KEYS", dir.path().join("keys")).env("NTWK_PEERS", dir.path().join("peers"));
         c.stdin(Stdio::null()).output().unwrap()
     };
-    let o = run(&["controller"]);
+    let o = run(&["controller", "start"]);
     assert_eq!(o.status.code(), Some(1), "{o:?}");
     let why = String::from_utf8_lossy(&o.stderr).trim().trim_start_matches("ntwk-agents: ").to_string();
     // a command has a home of its own, so `ls` works
