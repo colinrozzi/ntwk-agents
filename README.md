@@ -188,8 +188,10 @@ ticket goes to done, the agent it was given to (`work --ticket`) is stopped, and
   them. If you have both kinds, run both; each has a home of its own.
 - **When it looks:** when it starts; when an agent's turn ends, which the fleet tells it; and every five minutes while there's an agent it may
   be for, as you can make a ticket done too. It asks the `ntwk-tickets` on its PATH, or `$NTWK_TICKETS`, and needs a node
-  that stays up with your tickets (`ntwk-tickets keep`, or a keeper's). If that fails or may be behind, it does nothing, and tries again
-  half a minute later.
+  that stays up with your tickets (`ntwk-tickets keep`, or a keeper's). If that fails, it does nothing, and tries again
+  half a minute later. An answer that may be behind, as `ntwk-tickets` then says, it does act on, and logs what was said: a ticket
+  whose `done` hasn't come yet is seen to later. With no such node up, `ntwk-tickets` exits 3, which is failing too (one from before its
+  [#16](https://github.com/colinrozzi/ntwk-tickets/pull/16) exits 0, and then only the log says so).
 - **If it can't do its job, it says so.** From the first failure until it works again, `ntwk-agents ls` on its machine starts
   with a line such as `controller: failing since 00:04: ntwk-tickets ls: spawn ... failed: No such file or directory`
   (`controller-coordinator` for the coordinator's). `ls --json` has it as the last of its list, in an agent's

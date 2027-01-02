@@ -14,8 +14,13 @@
 //   ticket by then): one that's done from before, and is being handed out again, ends nobody.
 // - An agent that's working goes on to the end of its turn: it makes its ticket done, and then says what it did.
 // - Only for agents of whoever this writes as: nobody else may stop or clean them.
-// - If ntwk-tickets fails, or says that it may be behind, nothing is done until it answers. It's asked again every half
-//   minute, and `standing` says so meanwhile: its host is to tell someone.
+// - If ntwk-tickets fails, by its exit code (3 is that no other node is up), nothing is done until it answers.
+//   It's asked again every half minute, and `standing` says so meanwhile: its host is to tell someone.
+// - An answer that may be behind, as ntwk-tickets then says on stderr, is acted on, and what it said is logged. Only an
+//   agent whose ticket is done is ended, so not having heard of that yet only delays it. Not having heard that a ticket
+//   was opened again can end its agent, as it would have had it looked before that. No work is lost then, as `clean` is
+//   never forced. And one that's started again may comment a second time that a workspace was kept, if its first comment
+//   hasn't come to where ntwk-tickets looks.
 //
 // The fleet tells it when an agent's turn is over, which is when a ticket is done, mostly. So it asks for the tickets
 // then; when it starts, to know that it can; and else every five minutes while there's an agent this could be for, as a

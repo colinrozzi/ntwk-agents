@@ -367,6 +367,39 @@ async fn a_controller_that_loses_ntwk_tickets_says_so_in_ls_and_exits() {
     w.until("`ls` has only the agent", async || Some(json().await).filter(|all| all.len() == 1)).await;
 }
 
+/// ntwk-tickets may warn with every command, for days, and do it all the same
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_controller_whose_ntwk_tickets_warns_goes_by_its_exit_code() {
+    let w = World::new("warned").await;
+    let warning = "this home hasn't caught up with the other nodes: this goes by what's here so far, which may be old";
+    let (warns, alone) = (w.at("warns"), w.at("alone"));
+    let script = format!("#!/bin/sh\necho \"ntwk-tickets: {warning}\" >&2\n[ ! -e '{}' ] || {{ echo 'ntwk-tickets: no other node is up here' >&2; exit 3; }}\nexec '{}' \"$@\"\n", alone.display(), tickets_bin().display());
+    std::fs::write(&warns, script).unwrap();
+    std::fs::set_permissions(&warns, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(&alone, "").unwrap();
+    let (idler, _) = w.work("idler", "says working\nfinish\nsays idle done", &[]).await;
+    let (_, dirty_t) = w.work("dirty", "says working\necho x > notes.txt\nfinish\nsays idle done", &[]).await;
+
+    // with no other node up it exits 3, and that's failing, as any but 0 is. Why isn't the warning
+    let (_on, log) = w.controller_with(&warns, &[]);
+    let text = w.until_logged(&log, "cleanup: failed (1 in a row)").await;
+    assert!(text.contains("it's tried again: ntwk-tickets ls: no other node is up here\n") && !text.contains(warning), "{text}");
+    assert_eq!(w.agent("idler").await.status, "running");
+    let table = finish(w.agents("controller", &["ls", "--timeout", "300"])).await;
+    let line = table.lines().next().unwrap();
+    assert!(line.starts_with("controller: failing since ") && line.ends_with("ntwk-tickets ls: no other node is up here"), "{table}");
+
+    // one that only warns has done it: an agent is cleaned up, and a comment written, once
+    std::fs::remove_file(&alone).unwrap();
+    w.until_agent("idler", "is cleaned up", |a| a.clean == "done").await;
+    let text = w.until_logged(&log, &format!("said on t-{} that", &dirty_t[..12])).await;
+    assert_eq!(w.comments(&dirty_t).await.len(), 1);
+    assert!(text.contains(&format!("cleanup: stopping {}", idler.session)) && !text.contains("2 in a row"), "{text}");
+    assert_eq!(text.matches(warning).count(), 1, "it's logged, and not with every command: {text}");
+    let o = w.agents("controller", &["controller", "status"]).output().unwrap();
+    assert!(o.status.success(), "{o:?}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_controller_whose_node_doesnt_start_says_so_in_ls() {
     let dir = tempfile::tempdir().unwrap();
@@ -408,6 +441,9 @@ fn a_ticket_is_done_for_an_agent_only_if_it_was_made_so_after_it_had_it() {
     // it was given it under the id it had before it was moved
     assert!(read(&[("link", "agent:bb"), done]).done_since_given(&["aa", "bb"]).is_ok());
     assert!(read(&[("comment", "It's kept")]).says("It's") && !read(&[("status", "It's")]).says("It's"));
+    // why a command failed: after a warning, and before its usage
+    assert_eq!(ticket::why("ntwk-tickets: it may be old\nntwk-tickets: no ticket\nusage: ntwk-tickets ls\n"), Some("no ticket"));
+    assert_eq!((ticket::why("\nkilled\n"), ticket::why("\n")), (Some("killed"), None));
     assert!(ticket::read("").is_err() && ticket::read("{}").is_err() && ticket::ids("{}").is_err());
     assert_eq!(ticket::ids(r#"[{"id":"aa"},{"id":"bb"}]"#).unwrap().len(), 2);
 }

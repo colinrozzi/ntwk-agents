@@ -88,6 +88,14 @@ pub fn program() -> OsString {
     std::env::var_os("NTWK_TICKETS").filter(|p| !p.is_empty()).unwrap_or_else(|| "ntwk-tickets".into())
 }
 
+/// Why a command failed, by what it said on stderr: the last it said as itself. Before that it may have warned, as
+/// that it hasn't caught up with the other nodes, and after it there may be its usage. (controller/src/ticket.rs has the same)
+/// If it warned and then crashed, or was killed, this is the warning: it said nothing of its end as itself
+fn why(said: &str) -> Option<&str> {
+    let itself = said.lines().rev().find_map(|l| l.strip_prefix("ntwk-tickets: "));
+    itself.or_else(|| said.lines().find(|l| !l.trim().is_empty()))
+}
+
 impl Tickets {
     pub fn new(timeout: Duration, as_coordinator: bool) -> Tickets {
         Tickets { program: program(), until: Instant::now() + timeout, as_coordinator }
@@ -107,9 +115,7 @@ impl Tickets {
             return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
         }
         let said = String::from_utf8_lossy(&out.stderr);
-        // the first line: what's after it is its usage
-        let why = said.lines().next().map(|l| l.trim_start_matches("ntwk-tickets: ")).filter(|l| !l.is_empty()).map_or(out.status.to_string(), String::from);
-        Err(format!("ntwk-tickets {command}: {why}"))
+        Err(format!("ntwk-tickets {command}: {}", why(&said).map_or(out.status.to_string(), String::from)))
     }
 
     async fn json<T: serde::de::DeserializeOwned>(&self, command: &str, args: &[&str]) -> Result<T, String> {
@@ -356,6 +362,15 @@ mod tests {
             assert!(b.len() <= most && b.len() > most - 10, "{}", b.len());
             assert!(b.contains("`ntwk-tickets show t-3f9a2c3f9a2c` has all of it") && b.contains("Mind the tests.") && b.contains("--as runner"));
         }
+    }
+
+    #[test]
+    fn why_a_command_failed_is_what_it_said_after_its_warnings() {
+        let warned = "ntwk-tickets: this home hasn't caught up with the other nodes: this goes by what's here so far, which may be old\n";
+        assert_eq!(why(&format!("{warned}ntwk-tickets: no ticket t-3f9a2c (this home hasn't caught up with the other nodes: it may not have come yet)\n")), Some("no ticket t-3f9a2c (this home hasn't caught up with the other nodes: it may not have come yet)"));
+        assert_eq!(why("ntwk-tickets: there's no option --x\nusage: ntwk-tickets ls\n  ntwk-tickets show <ticket>\n"), Some("there's no option --x"));
+        assert_eq!(why("\nsh: not found\nat all\n"), Some("sh: not found"));
+        assert_eq!(why("\n"), None);
     }
 
     #[test]

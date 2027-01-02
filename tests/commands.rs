@@ -558,7 +558,7 @@ const TICKET: &str = "3f9a2c3f9a2c3f9a2c3f9a2c3f9a2c3f9a2c3f9a2c3f9a2c3f9a2c3f9a
 
 /// An ntwk-tickets of the test's: it answers from files, and keeps what it was asked. Reading is
 /// what `ntwk-tickets show --json` and `projects --json` say; writing fails while there's a file
-/// `refuse`
+/// `refuse`. Each says first that it hasn't caught up, as the real one may, whether or not it then does it
 fn stand_in_tickets(w: &World, reporter: &str) -> String {
     let dir = w.at("tickets");
     std::fs::create_dir_all(&dir).unwrap();
@@ -572,7 +572,7 @@ fn stand_in_tickets(w: &World, reporter: &str) -> String {
     let projects = serde_json::json!([{"name": "ntwk", "id": "cd".repeat(32), "author": reporter, "members": [reporter], "tickets": 1, "here": true}]);
     std::fs::write(dir.join("projects"), projects.to_string()).unwrap();
     let script = format!(
-        "#!/bin/sh\ncd '{}'\nc=$1; shift 3\necho \"$c $*\" >> asked\ncase $c in\nshow) cat ticket;;\nprojects) cat projects;;\n*) if [ -e refuse ]; then echo 'ntwk-tickets: not today' >&2; exit 1; fi;;\nesac\n",
+        "#!/bin/sh\ncd '{}'\nc=$1; shift 3\necho \"$c $*\" >> asked\necho \"ntwk-tickets: this home hasn't caught up with the other nodes: this goes by what's here so far, which may be old\" >&2\ncase $c in\nshow) cat ticket;;\nprojects) cat projects;;\n*) if [ -e refuse ]; then echo 'ntwk-tickets: not today' >&2; exit 1; fi;;\nesac\n",
         dir.display()
     );
     let path = dir.join("tickets.sh");
@@ -663,7 +663,7 @@ async fn a_ticket_that_cannot_be_handed_over_starts_no_agent() {
     std::fs::write(w.at("tickets/refuse"), "").unwrap();
     let o = w.with_tickets(&tickets, &work).await;
     assert_eq!(o.status.code(), Some(1));
-    assert!(err(&o).contains("ntwk-tickets project: not today"), "{o:?}");
+    assert!(err(&o).contains("ntwk-tickets project: not today") && !err(&o).contains("caught up"), "{o:?}");
     assert!(w.json("ls").await.is_empty());
 
     // one a runner of mine opened is mine to hand over: this gets as far as the agent's start

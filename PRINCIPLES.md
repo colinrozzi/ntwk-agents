@@ -258,8 +258,14 @@ How it does that is *decided in building, ticket t-7cd244e5249e*:
   changes as they happen, and each look costs seconds of CPU. The fleet already tells when it's worth one.
 - **It keeps no state of its own.** What's still to do is read from the fleet and the tickets, and so is whether a ticket says already
   that a workspace was kept, so one that's started again goes on, and says nothing twice.
-- **If the tickets may be out of date, it does nothing.** ntwk-tickets says so when it's alone, and a ticket may have been
-  opened again since.
+- **If ntwk-tickets fails, by its exit code, it does nothing. If the tickets may only be out of date, it goes on**, and logs what
+  ntwk-tickets said on stderr. It used to do nothing then too, as a ticket may have been opened again since. But ntwk-tickets
+  may say so with every command, even when it's in step, and then no agent would ever be cleaned. Only an agent whose
+  ticket is done is ended, so being behind mostly just delays that. One whose ticket was opened again, unheard of here, is stopped as it
+  would have been a little sooner, and no work is lost, as cleaning is never forced. It also costs this: a controller that's
+  started again may say a second time that a workspace was kept, if its first comment hasn't come to where it looks. With no other node
+  up at all, ntwk-tickets exits 3, so that is failing, and `ls` says it. *Decided by the coordinator, 2027-01-02, ticket
+  t-5abf6e93b13a.*
 
 ## An agent's record has what it was started with
 
