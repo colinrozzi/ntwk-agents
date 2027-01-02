@@ -182,8 +182,8 @@ impl Ticket {
 
     /// An agent's first message: the ticket, what else it was given, and how to report back. With
     /// `has_kind`, what its runner puts a brief before; and that says what's its to do, and when it's finished: a reviewer's
-    /// ticket isn't done once it has reviewed. A long ticket is cut at its end, so how its plan stands is first, and the
-    /// reviews are before the plan: what's cut is then the plan's end, and not what to change in it
+    /// ticket isn't done once it has reviewed. A long ticket is cut at its end, so how its plan stands is first, and then the
+    /// plan's reviews: what's cut is then the end of the body or the plan, and not what to change in it
     pub fn brief(&self, more: &str, has_kind: bool) -> String {
         let most = if has_kind { MOST_WITH_KIND } else { MOST };
         let name = self.name();
@@ -195,10 +195,7 @@ impl Ticket {
             let verdict = self.verdict.as_deref().unwrap_or("not reviewed yet");
             ticket += &format!("\nIts plan is {}, for {}. How that stands: {verdict}.\n", p.id.get(..12).unwrap_or(&p.id), p.targets.join(", "));
         }
-        if !self.body.trim().is_empty() {
-            ticket += &format!("\n{}\n", self.body.trim());
-        }
-        if let Some(p) = plan {
+        if plan.is_some() {
             let reviews: Vec<&Change> = self.changes.iter().filter(|c| c.kind == "plan-review" && c.plan == self.plan).collect();
             if !reviews.is_empty() {
                 ticket += "\n## Reviews of its plan, the last one last\n";
@@ -206,6 +203,11 @@ impl Ticket {
             for r in reviews {
                 ticket += &format!("\n{} said {}{}\n", r.by(), r.verdict.as_deref().unwrap_or("nothing"), if r.text.trim().is_empty() { ".".to_string() } else { format!(":\n\n{}", r.text.trim()) });
             }
+        }
+        if !self.body.trim().is_empty() {
+            ticket += &format!("{}\n{}\n", if plan.is_some() { "\n## What it asks for\n" } else { "" }, self.body.trim());
+        }
+        if let Some(p) = plan {
             ticket += &format!("\n## Its plan, by {}\n\n{}\n", p.by(), p.text.trim());
         }
         let comments: Vec<&Change> = self.changes.iter().filter(|c| c.kind == "comment").collect();
@@ -311,7 +313,7 @@ mod tests {
         t.verdict = Some("approve".into());
         let b = t.brief("", false);
         let at = |x: &str| b.find(x).unwrap_or_else(|| panic!("no {x:?} in {b}"));
-        let order = ["Its plan is 222222222222, for ntwk, ntwk-chat. How that stands: approve.", "It's broken.", "cdcdcdcd said changes:\n\nmind the clock", "cdcdcdcd said approve.\n", "the other clock too?", "the second plan", "on Mondays"].map(at);
+        let order = ["Its plan is 222222222222, for ntwk, ntwk-chat. How that stands: approve.", "cdcdcdcd said changes:\n\nmind the clock", "cdcdcdcd said approve.\n", "the other clock too?", "## What it asks for\n\nIt's broken.", "the second plan", "on Mondays"].map(at);
         assert!(order.is_sorted(), "{b}");
         assert!(!b.contains("the first"), "{b}");
 
@@ -331,9 +333,12 @@ mod tests {
             for x in ["How that stands: approve.", "said changes:\n\nmind the clock", "said approve:\n\nwith the clock minded", "éé", "has all of it", "Mind the tests."] {
                 assert!(b.contains(x), "no {x:?} in {b}");
             }
-            // and how it stands is there whatever else is long
+            // nor are they by a long body
             t.body = "é".repeat(10_000);
-            assert!(t.brief("", has_kind).contains("How that stands: approve."));
+            let b = t.brief("Mind the tests.", has_kind);
+            for x in ["How that stands: approve.", "said changes:\n\nmind the clock", "said approve:\n\nwith the clock minded", "has all of it"] {
+                assert!(b.contains(x), "no {x:?} in {b}");
+            }
         }
     }
 
