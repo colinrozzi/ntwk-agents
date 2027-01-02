@@ -254,18 +254,36 @@ How it does that is *decided in building, ticket t-7cd244e5249e*:
   would cut that off.
 - **Done counts from when the agent was given the ticket**, by the link `agent:<id>` that handing it over writes. Else
   handing out a ticket that was done before would end the new agent as it starts.
-- **It asks for the tickets when an agent's turn ends, and else every five minutes.** ntwk-tickets has no command that tells of
-  changes as they happen, and each look costs seconds of CPU. The fleet already tells when it's worth one.
+- **It follows the tickets, and asks for none.** `ntwk-tickets show --follow` stays up, and tells of each ticket, and again when it changes.
+  Until then it asked when an agent's turn ended, and else every five minutes, so a ticket that someone else made done waited, and each look cost seconds
+  of CPU. *(Decided in building, ticket t-9bc5676c3ea8.)*
 - **It keeps no state of its own.** What's still to do is read from the fleet and the tickets, and so is whether a ticket says already
   that a workspace was kept, so one that's started again goes on, and says nothing twice.
-- **If ntwk-tickets fails, by its exit code, it does nothing. If the tickets may only be out of date, it goes on**, and logs what
-  ntwk-tickets said on stderr. It used to do nothing then too, as a ticket may have been opened again since. But ntwk-tickets
-  may say so with every command, even when it's in step, and then no agent would ever be cleaned. Only an agent whose
-  ticket is done is ended, so being behind mostly just delays that. One whose ticket was opened again, unheard of here, is stopped as it
-  would have been a little sooner, and no work is lost, as cleaning is never forced. It also costs this: a controller that's
-  started again may say a second time that a workspace was kept, if its first comment hasn't come to where it looks. With no other node
-  up at all, ntwk-tickets exits 3, so that is failing, and `ls` says it. *Decided by the coordinator, 2027-01-02, ticket
-  t-5abf6e93b13a.*
+- **While its tickets aren't in step with another node's, it does nothing, and after a minute of that it's failing.** Starting an agent by an old
+  ticket could start a second one, and what follows a ticket can tell whether it's in step. For what it writes, ntwk-tickets' exit code says whether that's
+  done; a warning on stderr is only logged, as it may come with every command. *(Decided in building, ticket t-9bc5676c3ea8. It was to go on with
+  tickets that may be old, decided by the coordinator, 2027-01-02, ticket t-5abf6e93b13a, as a command may say that they are even when it's in
+  step, and then no agent would ever be cleaned. The follower doesn't have that fault.)*
+
+## A plan is handed on by a rule, once
+
+With `--handoffs on`, the controller starts a `plan-reviewer` when an agent's ticket has a plan that no review speaks of, and a `builder` once
+one approves it. A review that says `changes` or `ask` starts nobody: that's for a person.
+
+**Why:** the coordinator did it by hand, and a plan waited until it looked. What's next follows from the ticket alone.
+
+**So:**
+
+- **It goes by how the ticket stands, not by the event**, so a controller that was down goes on where things are.
+- **An agent's name has its ticket and its plan**, and the fleet is asked for that name before one is started. That's what makes it once, over a
+  restart too, with no state of its own. An older plan's reviewer, which may still be up, doesn't keep a newer plan waiting.
+- **Of two controllers, yours and the coordinator's, the one that started the ticket's last agent goes on.**
+- **It runs `ntwk-agents work`, as a person would**, so that there's one way to hand a ticket over. Its prompt names the plan, since `work` reads
+  the ticket for itself, and may be behind what the controller was told.
+- **An agent that can't be started is the ticket's trouble, and not the controller's:** a comment says it, once, and `--give-up` doesn't count it.
+- **It's off unless it's turned on**, as turning it on starts an agent for each old ticket that has a plan waiting.
+
+*The plan of ticket t-9bc5676c3ea8, as its review has it, and details decided in building.*
 
 ## An agent's record has what it was started with
 

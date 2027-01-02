@@ -18,7 +18,7 @@
 //! that, and uses only `<home>/status`, where it says how it stands; it hands on less:
 //! its node gets only its store, the runner what its manifest names, and its core is denied any), your
 //! key `ntwk-me`, its node's own `ntwk-node-*` (and on a runner its key `ntwk-runner`, and running tmux,
-//! test, git, rmdir, podman and systemctl; on a controller, ntwk-tickets), listening on
+//! test, git, rmdir, podman and systemctl; on a controller, ntwk-tickets, and ntwk-agents itself if it's to start agents), listening on
 //! where it syncs (and connecting anywhere: peers), and spawning children of the packages built in
 //! here, and only those.
 
@@ -83,9 +83,9 @@ pub struct Runtime {
 /// - self, rpc, message-server (`router`), random, lifecycle (watching children)
 /// - filesystem, rooted at `files`, which is `home` or has it in it; keys, from the folder `keys`
 /// - tcp: listening on `listen` only, connecting anywhere
-/// - process: RUNNER_PROGRAMS only, and for a controller `tickets`
+/// - process: RUNNER_PROGRAMS only, and for a controller `programs`
 /// - runtime: spawning children, of the built-in packages ntwk-node, agent-core, agent-runner and agent-controller
-pub fn start(home: &Path, files: &Path, keys: &Path, listen: Vec<String>, tickets: Option<&str>, logs: bool) -> Result<Runtime, String> {
+pub fn start(home: &Path, files: &Path, keys: &Path, listen: Vec<String>, programs: &[&str], logs: bool) -> Result<Runtime, String> {
     for p in [home.to_path_buf(), home.join("node"), keys.to_path_buf()] {
         std::fs::create_dir_all(&p).map_err(|e| format!("{}: {e}", p.display()))?;
     }
@@ -100,7 +100,7 @@ pub fn start(home: &Path, files: &Path, keys: &Path, listen: Vec<String>, ticket
     registry.register(FileSystemHandler::new(FileSystemHandlerConfig { path: Some(files.to_path_buf()), new_dir: None, allowed_commands: None }, None));
     registry.register(KeysHandler::new(KeysHandlerConfig { dir: Some(keys.to_path_buf()) }));
     registry.register(TcpHandler::new(TcpHandlerConfig { allowed_listen: Some(listen), allowed_connect: None, ..Default::default() }));
-    registry.register(ProcessHandler::new(running(&RUNNER_PROGRAMS.into_iter().chain(tickets).collect::<Vec<_>>())));
+    registry.register(ProcessHandler::new(running(&RUNNER_PROGRAMS.into_iter().chain(programs.iter().copied()).collect::<Vec<_>>())));
     registry.register(
         RuntimeHandler::new(RuntimeHostConfig {}, Some(CHILDREN))
             .with_built_in("ntwk-node", Arc::new(ntwk_host::NODE_WASM.to_vec()))
@@ -133,8 +133,8 @@ struct Tcp {
 impl Runtime {
     /// Spawn the root actor with the app's grant: the files in `files`, your key, listening on `listen`,
     /// and spawning children; and to be a runner, its key and running RUNNER_PROGRAMS;
-    /// or to write as the coordinator, its key; or to be a controller, running `tickets`, which is ntwk-tickets
-    pub async fn spawn_root(&self, files: &Path, listen: Vec<String>, runner: bool, as_coordinator: bool, tickets: Option<&str>) -> Result<ActorHandle, String> {
+    /// or to write as the coordinator, its key; or to be a controller, running `programs`: ntwk-tickets, and perhaps ntwk-agents
+    pub async fn spawn_root(&self, files: &Path, listen: Vec<String>, runner: bool, as_coordinator: bool, programs: &[&str]) -> Result<ActorHandle, String> {
         // and the key its node makes for itself, which has a name only once it has: ntwk docs/NODE-KEYS.md
         let mut keys = vec!["ntwk-me".to_string(), "ntwk-node-*".to_string()];
         if runner {
@@ -156,8 +156,8 @@ impl Runtime {
         ];
         if runner {
             handlers.push(HandlerConfig::new("process", running(&RUNNER_PROGRAMS)));
-        } else if let Some(t) = tickets {
-            handlers.push(HandlerConfig::new("process", running(&[t])));
+        } else if !programs.is_empty() {
+            handlers.push(HandlerConfig::new("process", running(programs)));
         }
         let manifest = ManifestConfig {
             name: "agents-app".to_string(),

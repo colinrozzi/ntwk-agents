@@ -103,8 +103,8 @@ exports {
     ntwk:agents/app.setup-as-coordinator: func(home: string, sync: string, node-manifest: string) -> result<string, string>,
     // for a controller (controller/controller.pact), which is no runner: tickets is ntwk-tickets as it's run, which its
     // host has to have granted running; as-coordinator, whether its core signs as above, and so whose agents it looks
-    // after; cleanup, whether that rule is on
-    ntwk:agents/app.setup-as-controller: func(home: string, sync: string, tickets: string, as-coordinator: bool, cleanup: bool, node-manifest: string) -> result<string, string>,
+    // after; cleanup, whether that rule is on; agents, ntwk-agents as it's run, granted too, for the handoff rule ("": off)
+    ntwk:agents/app.setup-as-controller: func(home: string, sync: string, tickets: string, as-coordinator: bool, cleanup: bool, agents: string, node-manifest: string) -> result<string, string>,
     // the core running now (a restart makes a new one)
     ntwk:agents/app.core: func() -> result<string, string>,
     // for a controller: how it stands. Its host is to say where people look when it fails, as it only logs it

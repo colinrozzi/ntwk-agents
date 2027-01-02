@@ -4,10 +4,10 @@
 //!   ntwk-agents runner start [--name <name>] [--workspaces <dir>] [--socket <path>]
 //!                                         run the agents started on this runner, in tmux; their
 //!                                         workspaces go in <dir>, else beside their repos, in .agents
-//!   ntwk-agents controller start [--cleanup on|off] [--as coordinator] [--give-up <failures>]
+//!   ntwk-agents controller start [--cleanup on|off] [--handoffs on|off] [--as coordinator] [--give-up <failures>]
 //!                                         do what follows from an event, by rules: an agent whose ticket is done is
-//!                                         stopped, and its workspace cleaned. If it can't, `ls` says so, and it
-//!                                         ends after a while (failing.rs)
+//!                                         stopped, and its workspace cleaned; and the next agent of a ticket is started.
+//!                                         If it can't, `ls` says so, and it ends after a while (failing.rs)
 //!   ntwk-agents runner status              how this machine's stands, and `controller status` (status.rs)
 //!   ntwk-agents <command> ...             do one thing, and exit once a runner has (oneshot.rs)
 //!
@@ -48,13 +48,15 @@ const USAGE: &str = "usage: ntwk-agents <command>: one of these, which waits unt
                                              --socket: tmux's, else $XDG_RUNTIME_DIR/tmux-<uid>/default.
                                              Where repos are, and what containers are made with:
                                              ~/.config/ntwk-agents/runner.toml
-         controller start [--cleanup on|off] [--as coordinator] [--give-up <failures>]
+         controller start [--cleanup on|off] [--handoffs on|off] [--as coordinator] [--give-up <failures>]
                                              stop an agent once its ticket is done, and clean its
                                              workspace (kept, and said on the ticket, if that loses work);
-                                             --cleanup off: doesn't (on); --as coordinator: for the agents
+                                             --cleanup off: doesn't (on); --handoffs on: starts a plan-reviewer
+                                             for a ticket's plan, and a builder once that's approved (off);
+                                             --as coordinator: for the agents
                                              the coordinator started, not yours; --give-up: if it can't
-                                             do that, it exits 1 after this many times in a row, half a
-                                             minute apart (10)
+                                             follow the tickets, or do that, it exits 1 after this many
+                                             times in a row, half a minute or more apart (10)
        work:
          <target>   a repo, by its name on the runner (theater) or its path there, from / or ~/
                     (~/work/theater); from a base, theater@main; or at a PR's head, theater#12
@@ -148,17 +150,20 @@ async fn runner(options: RunnerOptions) -> Result<(), String> {
 
 // ── the controller ──────────────────────────────────────────────────────────
 
-/// How many times in a row it may fail, half a minute apart, before it gives up: about five minutes
+/// How many times in a row it may fail, half a minute or more apart, before it gives up: in five minutes at the least
 const GIVE_UP: u32 = 10;
 
 /// Its options, whether it signs as the coordinator, and when it gives up
 fn controller_args(args: &[&str]) -> Result<(ControllerOptions, bool, u32), String> {
     let mut give_up = GIVE_UP;
-    let (mut o, mut as_coordinator) = (ControllerOptions { tickets: ticket::program().to_string_lossy().into_owned(), cleanup: true }, false);
+    let (mut o, mut as_coordinator) = (ControllerOptions { tickets: ticket::program().to_string_lossy().into_owned(), cleanup: true, handoffs: None }, false);
     for pair in args.chunks(2) {
         match pair {
             ["--cleanup", on @ ("on" | "off")] => o.cleanup = *on == "on",
             ["--cleanup", ..] => return Err(format!("--cleanup is on or off\n{USAGE}")),
+            ["--handoffs", "on"] => o.handoffs = Some(std::env::current_exe().map_err(|e| format!("where ntwk-agents is: {e}"))?.to_string_lossy().into_owned()),
+            ["--handoffs", "off"] => o.handoffs = None,
+            ["--handoffs", ..] => return Err(format!("--handoffs is on or off\n{USAGE}")),
             ["--as", "coordinator"] => as_coordinator = true,
             ["--give-up", n] => give_up = n.parse().ok().filter(|n| *n > 0).ok_or(format!("--give-up is a number of failures, not {n}\n{USAGE}"))?,
             _ => return Err(format!("controller has no option {}\n{USAGE}", pair.join(" "))),

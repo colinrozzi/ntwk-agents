@@ -170,11 +170,12 @@ started them stops them.
 
 ```sh
 ntwk-agents controller start                     # leave it running: on any machine with your ntwk-tickets, and one is enough
-ntwk-agents controller start --cleanup off       # the same, with the rule off
+ntwk-agents controller start --handoffs on       # the same, and it starts a ticket's plan-reviewer, and its builder
+ntwk-agents controller start --cleanup off       # with the rule that's on otherwise off
 ntwk-agents controller start --as coordinator    # for the agents the coordinator started
 ```
 
-does what follows from an event, by rules ([docs/controllers.md](docs/controllers.md)). There's one, `cleanup`: **when a
+does what follows from an event, by rules ([docs/controllers.md](docs/controllers.md)). There are two. `cleanup`: **when a
 ticket goes to done, the agent it was given to (`work --ticket`) is stopped, and its workspace cleaned.**
 
 - **Never before the ticket is done.** One that was done already when the agent was given it doesn't count, until it's made
@@ -186,24 +187,35 @@ ticket goes to done, the agent it was given to (`work --ticket`) is stopped, and
   And, once for each, which agents it leaves alone though their ticket seems done.
 - **Only agents started by whoever it signs as**: you, or with `--as coordinator` the coordinator, as nobody else may stop
   them. If you have both kinds, run both; each has a home of its own.
-- **When it looks:** when it starts; when an agent's turn ends, which the fleet tells it; and every five minutes while there's an agent it may
-  be for, as you can make a ticket done too. It asks the `ntwk-tickets` on its PATH, or `$NTWK_TICKETS`, and needs a node
-  that stays up with your tickets (`ntwk-tickets keep`, or a keeper's). If that fails, it does nothing, and tries again
-  half a minute later. An answer that may be behind, as `ntwk-tickets` then says, it does act on, and logs what was said: a ticket
-  whose `done` hasn't come yet is seen to later. With no such node up, `ntwk-tickets` exits 3, which is failing too (one from before its
-  [#16](https://github.com/colinrozzi/ntwk-tickets/pull/16) exits 0, and then only the log says so).
+- **It's told of each change to a ticket**, and acts within seconds, whoever made it. It keeps `ntwk-tickets show --follow --json` up: the
+  `ntwk-tickets` on its PATH, or `$NTWK_TICKETS`, which has to be one with
+  [#17](https://github.com/colinrozzi/ntwk-tickets/pull/17). That needs a node that stays up with your tickets (`ntwk-tickets keep`, or a
+  keeper's), and the controller does nothing while it hasn't caught up with one. If it ends, isn't in step with another node for a
+  minute, or says nothing for two, that's failing, and half a minute later another is started.
 - **If it can't do its job, it says so.** From the first failure until it works again, `ntwk-agents ls` on its machine starts
-  with a line such as `controller: failing since 00:04: ntwk-tickets ls: spawn ... failed: No such file or directory`
+  with a line such as `controller: failing since 00:04: ntwk-tickets show --follow: spawn ... failed: No such file or directory`
   (`controller-coordinator` for the coordinator's). `ls --json` has it as the last of its list, in an agent's
   fields: `name` is `controller`, `status` and `activity` are `failing`, `note` is the error, `since` is in Unix time, and the others,
   `id` too, are empty. After 10 failures in a row (`--give-up <failures>`) it exits 1: in about five minutes if each try fails at once,
-  and in about twelve if `ntwk-tickets` hangs, as a try may take 40 seconds. If its node doesn't start, or stops for good, it exits at once.
+  and in about a quarter of an hour if none gets in step. If its node doesn't start, or stops for good, it exits at once.
   Systemd records the unit as failed, and starts it again.
   The line stays meanwhile, and its time. It's `failing.json` in the controller's home: if you turn a failing one off for good, remove that.
 - **The first time it's started**, agents whose tickets are done by then are cleaned up too.
 
+`handoff`, which is off without `--handoffs on`: **a ticket's plan gets a `plan-reviewer`, and once a review approves it a `builder`.**
+
+- **Which tickets:** open or in progress, with a plan, whose last agent was started by whoever it signs as. The next agent goes
+  on that one's runner. After a review that says `changes` or `ask` nothing is started: that's a person's, or a newer plan's, to answer.
+- **On what:** a reviewer has the repos of the agent before it, and the plan's (`--target`); a builder has the plan's. The runner
+  finds those by name, so its [runner.toml](#containers) has to say where repos are, and it needs both [kinds](#kinds).
+- **Once for each plan.** They're called `plan-reviewer-<ticket>-<plan>` and `builder-<ticket>-<plan>`, by the first 6 of the ids. One you
+  started by hand for that plan counts too.
+- **If one can't be started**, a comment on the ticket says why, and it isn't tried again for that plan: after 3 tries, or at once if the
+  ticket isn't whoever it signs as's to hand over. That isn't the controller failing, and other tickets go on.
+- **The first time it's turned on**, each unfinished ticket that has such a plan by then gets its agent, old ones too. So look for those first.
+
 As a systemd user unit, `~/.config/systemd/user/ntwk-agents-controller.service`, turned on with `systemctl --user enable --now
-ntwk-agents-controller`, and off with `disable --now`, or for this rule alone with `--cleanup off`:
+ntwk-agents-controller`, and off with `disable --now`, or for cleanup alone with `--cleanup off`:
 
 ```ini
 [Service]
@@ -443,7 +455,7 @@ running what runner/manifest.toml lists (podman and systemctl too, whether or no
 home is, for its [kinds](#kinds) and [runner.toml](#containers), and then needs `filesystem` granted on a folder that has both that
 and the app's home in it (your home, as a rule), since a handler has one path. The app hands on less: to its node its store,
 to the runner what its manifest names, and to its core none. A controller is set up with `ntwk:agents/app.setup-as-controller`, in a home
-of its own, granted running ntwk-tickets, and no runner's programs; its host is to ask `ntwk:agents/app.controller-standing`, and
+of its own, granted running ntwk-tickets (and, for the handoff rule, ntwk-agents, whose path that takes: "" is off), and no runner's programs; its host is to ask `ntwk:agents/app.controller-standing`, and
 tell someone when it's failing, as this binary does (src/main.rs), for the app itself only logs it, and has it in `<home>/status` for `controller status`. Each has to be granted the keys `ntwk-node-*` beside yours and the runner's: its node makes one
 for itself (ntwk's docs/NODE-KEYS.md), and doesn't start without that. A host locks the app's home (`<home>/lock`),
 as this binary does, lists where the app syncs in `$NTWK_PEERS/agents`, and calls its
@@ -483,7 +495,7 @@ agents-app                 app/             granted in src/runtime.rs
   ├── agent-core           core/manifest.toml: agent-rules + ntwk-sync + ntwk-peers + ntwk-causal + ntwk-client + ntwk-accepting
   ├── agent-runner         runner/manifest.toml (on a runner): tmux, test, git, rmdir, and
   │                                            podman and systemctl; nothing else
-  └── agent-controller     controller/manifest.toml (on a controller): ntwk-tickets; nothing else
+  └── agent-controller     controller/manifest.toml (on a controller): ntwk-tickets, and ntwk-agents if it starts agents; nothing else
 ```
 
 ```
@@ -503,7 +515,7 @@ src/     the host: runtime.rs (the runtime and the root), lib.rs (App), main.rs 
 tests/   agents.rs: a front end and a runner, with real tmux on a socket of the test's own;
          rules.rs: what counts, whoever wrote it, in any order;
          activity.rs: what agents say they're doing;
-         controller.rs: the cleanup rule, with the real ntwk-tickets, and without it;
+         controller.rs: the controller's rules, with the real ntwk-tickets, and without it;
          commands.rs: the one-shot commands, as processes, against such a runner;
          containers.rs: agents in containers, with a stand-in for podman;
          restarts.rs: the root's restarts, and giving up
