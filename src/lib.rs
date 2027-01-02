@@ -149,6 +149,9 @@ pub struct ControllerOptions {
     pub tickets: String,
     /// the rule that stops an agent whose ticket is done, and cleans its workspace, is on
     pub cleanup: bool,
+    /// the rule that starts the next agent of a ticket, once its plan is posted, or approved: with this, which is
+    /// ntwk-agents, by its path. None: it's off
+    pub handoffs: Option<String>,
 }
 
 /// Whether a controller can do its job
@@ -318,17 +321,17 @@ impl App {
         })
         .map_err(|e| e.to_string())?;
         let listen = vec![opts.sync.clone()];
-        let tickets = opts.controller.as_ref().map(|c| c.tickets.as_str());
+        let programs: Vec<&str> = opts.controller.iter().flat_map(|c| [Some(c.tickets.as_str()), c.handoffs.as_deref()]).flatten().collect();
         // a grant of files is one folder: on a runner, the one that has your home and the app's in it
         let files = match opts.runner.as_ref().and_then(|r| r.home.as_ref()) {
             Some(yours) => around(&home, &std::fs::canonicalize(yours).map_err(|e| format!("{}: {e}", yours.display()))?),
             None => home.clone(),
         };
-        let runtime = runtime::start(&home, &files, &opts.keys, listen.clone(), tickets, logs)?;
-        let root = runtime.spawn_root(&files, listen, opts.runner.is_some(), opts.as_coordinator, tickets).await?;
+        let runtime = runtime::start(&home, &files, &opts.keys, listen.clone(), &programs, logs)?;
+        let root = runtime.spawn_root(&files, listen, opts.runner.is_some(), opts.as_coordinator, &programs).await?;
         let (at, sync, node) = (s(&home.to_string_lossy()), s(&opts.sync), s(ntwk_host::NODE_MANIFEST));
         if let Some(c) = &opts.controller {
-            runtime::call(&root, "ntwk:agents/app.setup-as-controller", vec![at, sync, s(&c.tickets), Value::Bool(opts.as_coordinator), Value::Bool(c.cleanup), node]).await?;
+            runtime::call(&root, "ntwk:agents/app.setup-as-controller", vec![at, sync, s(&c.tickets), Value::Bool(opts.as_coordinator), Value::Bool(c.cleanup), s(c.handoffs.as_deref().unwrap_or_default()), node]).await?;
         } else if opts.as_coordinator {
             runtime::call(&root, "ntwk:agents/app.setup-as-coordinator", vec![at, sync, node]).await?;
         } else {

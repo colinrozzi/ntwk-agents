@@ -65,6 +65,8 @@ struct Controls {
     tickets: String,
     /// whether that rule is on
     cleanup: bool,
+    /// ntwk-agents, as it's run: "" if the handoff rule is off
+    agents: String,
 }
 
 struct State {
@@ -225,12 +227,17 @@ fn start_runner() -> Result<(), String> {
 fn start_controller() -> Result<(), String> {
     let (core, as_coordinator, controls) = STATE.with(|st| (st.core.clone(), st.as_coordinator, st.controls.clone()));
     let Some(c) = controls else { return Ok(()) };
-    if c.tickets.is_empty() || c.tickets.contains(['"', '\\', '\n']) {
+    let unfit = |p: &str| p.contains(['"', '\\', '\n']);
+    if c.tickets.is_empty() || unfit(&c.tickets) {
         return Err(format!("{:?} can't be ntwk-tickets", c.tickets));
     }
-    let id = spawn(CONTROLLER_MANIFEST.replace("{tickets}", &c.tickets))?;
+    if unfit(&c.agents) {
+        return Err(format!("{:?} can't be ntwk-agents", c.agents));
+    }
+    let programs: Vec<String> = [&c.tickets, &c.agents].into_iter().filter(|p| !p.is_empty()).map(|p| format!("\"{}\"", p)).collect();
+    let id = spawn(CONTROLLER_MANIFEST.replace("{programs}", &programs.join(", ")))?;
     STATE.with_mut(|st| st.controller = id.clone());
-    call(&id, "ntwk:agents/controller.setup", vec![s(&core), s(&c.tickets), Value::Bool(as_coordinator), Value::Bool(c.cleanup)]).map(|_| ())
+    call(&id, "ntwk:agents/controller.setup", vec![s(&core), s(&c.tickets), Value::Bool(as_coordinator), Value::Bool(c.cleanup), s(&c.agents)]).map(|_| ())
 }
 
 /// Stop a child this actor is about to replace
@@ -287,8 +294,8 @@ fn setup_as_coordinator(home: String, sync: String, node_manifest: String) -> Va
 }
 
 #[export(name = "ntwk:agents/app.setup-as-controller")]
-fn setup_as_controller(home: String, sync: String, tickets: String, as_coordinator: bool, cleanup: bool, node_manifest: String) -> Value {
-    set_up(State { as_coordinator, controls: Some(Controls { tickets, cleanup }), ..fresh(home, sync, node_manifest) })
+fn setup_as_controller(home: String, sync: String, tickets: String, as_coordinator: bool, cleanup: bool, agents: String, node_manifest: String) -> Value {
+    set_up(State { as_coordinator, controls: Some(Controls { tickets, cleanup, agents }), ..fresh(home, sync, node_manifest) })
 }
 
 fn fresh(home: String, sync: String, node_manifest: String) -> State {

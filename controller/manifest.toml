@@ -1,5 +1,5 @@
-# What the controller runs with (built into the runtime as `agent-controller`): ntwk-tickets, to read tickets and to
-# comment on them. Fill in {tickets}: that program.
+# What the controller runs with (built into the runtime as `agent-controller`): ntwk-tickets, to follow the tickets and to
+# write on them; and with the handoff rule on, ntwk-agents, to start agents. Fill in {programs}: those, quoted, with commas.
 name = "agent-controller"
 version = "0.1.0"
 package = "agent-controller"
@@ -13,5 +13,5 @@ type = "rpc"
 
 [[handler]]
 type = "process"
-allowed_programs = ["{tickets}"]
+allowed_programs = [{programs}]
 inherit_env = true
